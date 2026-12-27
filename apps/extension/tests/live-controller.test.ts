@@ -8,6 +8,7 @@ import {
   AutoSendCommandSchema,
   UnreadOpenResultSchema,
   AdapterStatusSchema,
+  AssistantPreferencesSchema,
 } from '@assistant/contracts';
 import type { AdapterContext, AdapterStatus } from '@assistant/contracts';
 import { digest, DELIVERY_KEY } from '../src/background/delivery-journal.js';
@@ -108,7 +109,14 @@ async function setup(delayed?: Promise<Response>, automatic = false) {
   const controller = new LiveController(
     harness.repository,
     harness.local,
-    { send, isActive, isBackground, reconnect, notify: vi.fn() },
+    {
+      send,
+      isActive,
+      isBackground,
+      reconnect,
+      notify: vi.fn(),
+      session: harness.session,
+    },
     backend,
   );
   await controller.connect('fixture-pairing-code', true);
@@ -148,6 +156,199 @@ async function delivery(
     ).toBe(state),
   );
 }
+describe('v0.8 routing with real delivery checks', () => {
+  async function configured(automatic = true) {
+    const h = await setup(undefined, automatic);
+    const prefs = AssistantPreferencesSchema.parse({
+      memoryEnabled: true,
+      menuEnabled: true,
+      cacheEnabled: true,
+      answers: [
+        {
+          question: 'How can I track my card?',
+          answer:
+            'Use the tracking number on your receipt at the courier portal.',
+          approvedAt: Date.now(),
+          stale: false,
+        },
+      ],
+    });
+    const settings = await h.repository.update((s) => ({
+      ...s,
+      profiles: s.profiles.map((p) => ({
+        ...p,
+        assistant: prefs,
+        behavior: { ...p.behavior, perChatCooldownSeconds: 0 },
+      })),
+    }));
+    h.calls.length = 0;
+    const receive = async (text: string, id: string) => {
+      await h.controller.handle({ ...incoming(id.repeat(64)), text }, 1);
+      if (automatic) await delivery(h, 'SENT');
+      else
+        await vi.waitFor(() =>
+          expect(h.controller.snapshot(settings).live?.suggestion?.state).toBe(
+            'READY',
+          ),
+        );
+      return h.controller.snapshot(settings).live?.suggestion;
+    };
+    return { ...h, settings, receive };
+  }
+  it('sends a menu, consumes a single numbered answer, and reuses a paraphrase with no model requests', async () => {
+    const h = await configured();
+    expect((await h.receive('Hi', 'a'))?.reply).toContain(
+      '1. Track an application',
+    );
+    expect((await h.receive('1', 'b'))?.reply).toContain('Which service');
+    expect((await h.receive('Card tracking hege madodu?', 'c'))?.model).toBe(
+      'Approved answer',
+    );
+    expect((await h.receive('2', 'd'))?.reply).toContain(
+      '2. Request a callback',
+    );
+    expect(
+      (await h.controller.handoffSnapshot(h.settings)).handoffs,
+    ).toHaveLength(0);
+    expect((await h.receive('2', 'e'))?.handoff).toMatchObject({
+      state: 'SAVED',
+      reason: 'CALLBACK',
+    });
+    expect(
+      (await h.controller.handoffSnapshot(h.settings)).handoffs,
+    ).toHaveLength(1);
+    await h.controller.handle({ ...incoming('e'.repeat(64)), text: '2' }, 1);
+    expect(h.send).toHaveBeenCalledTimes(5);
+    expect(h.calls).toEqual([]);
+    expect(
+      (await h.controller.assistantSnapshot(h.settings)).usage,
+    ).toMatchObject({ menu: 4, cache: 1, ai: 0, rule: 0 });
+  });
+  it('handles a number arriving during send acknowledgement and remembers its business meaning', async () => {
+    const h = await configured();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = h.send.getMockImplementation()!;
+    h.send.mockImplementationOnce(async (tabId, payload) => {
+      const result = await original(tabId, payload);
+      await held;
+      return result;
+    });
+    await h.controller.handle({ ...incoming('a'.repeat(64)), text: 'Hi' }, 1);
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    await h.controller.handle({ ...incoming('b'.repeat(64)), text: '1' }, 1);
+    release();
+    await delivery(h, 'SENT');
+    expect(h.controller.snapshot(h.settings).live?.suggestion?.reply).toContain(
+      'Which service',
+    );
+    await h.receive('A new card', 'c');
+    expect(h.requests[0]).toMatchObject({
+      history: [{ question: 'Track an application' }],
+    });
+  });
+  it('only sends safe previous confirmed turns to the model and honours reset and ownership', async () => {
+    const h = await configured();
+    const first = 'What courier service do you use?';
+    await h.receive(first, 'a');
+    expect(h.requests[0]).not.toHaveProperty('history');
+    await h.receive('And what about express?', 'b');
+    expect(h.requests[1]).toMatchObject({
+      history: [{ question: first, answer: h.output.reply }],
+    });
+    expect(JSON.stringify(h.local.values)).not.toContain(first);
+    expect(JSON.stringify(h.synced)).not.toContain('assistant');
+    const route = createMessageRouter(
+      h.repository,
+      h.session,
+      extensionId,
+      h.controller,
+    );
+    expect(
+      await route(
+        {
+          version: 1,
+          type: 'RESET_MEMORY',
+          context: { ...context, chatKey: 'f'.repeat(64) },
+        },
+        trustedSender,
+      ),
+    ).toEqual({ ok: false, error: 'STALE_DRAFT' });
+    expect(
+      (
+        await route(
+          { version: 1, type: 'RESET_MEMORY', context },
+          trustedSender,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(JSON.stringify(h.session.values)).not.toContain(first);
+    await h.receive('Where is my card EK12345678IN?', 'c');
+    await h.receive('Tell me more about delivery', 'd');
+    expect(h.requests[2]).not.toHaveProperty('history');
+    expect(h.requests[3]).not.toHaveProperty('history');
+    expect(JSON.stringify(h.session.values)).not.toContain('EK12345678IN');
+    expect(
+      (await h.controller.assistantSnapshot(h.settings)).usage,
+    ).toMatchObject({ ai: 4, menu: 0, cache: 0, rule: 0 });
+  });
+  it('leaves draft-only menus uncommitted and never sends a draft or remembers it', async () => {
+    const h = await configured(false);
+    await h.receive('Hello', 'a');
+    expect((await h.receive('2', 'b'))?.reply).toContain(
+      '2. Request a callback',
+    );
+    await h.receive('Which courier do you use?', 'c');
+    expect(h.requests[0]).not.toHaveProperty('history');
+    expect(h.send).not.toHaveBeenCalled();
+    expect(
+      (await h.controller.handoffSnapshot(h.settings)).handoffs,
+    ).toHaveLength(0);
+  });
+  it('does not let a blocked send activate the menu or bypass human takeover', async () => {
+    const h = await configured();
+    h.isActive.mockResolvedValue(false);
+    await h.controller.handle({ ...incoming('a'.repeat(64)), text: 'hi' }, 1);
+    await delivery(h, 'BLOCKED');
+    h.isActive.mockResolvedValue(true);
+    expect((await h.receive('2', 'b'))?.reply).toContain(
+      '2. Request a callback',
+    );
+    await h.controller.setTakeover(context, true);
+    await h.controller.handle({ ...incoming('c'.repeat(64)), text: '2' }, 1);
+    expect(h.send).toHaveBeenCalledTimes(1);
+    expect(
+      (await h.controller.handoffSnapshot(h.settings)).handoffs,
+    ).toHaveLength(0);
+  });
+  it('offers eligible grounded answers for review only with consent, without saving to the cache', async () => {
+    const h = await configured();
+    await h.receive('Where is your shop?', 'a');
+    expect(await h.controller.assistantSnapshot(h.settings)).not.toHaveProperty(
+      'candidate',
+    );
+    await h.controller.resetMemory(context);
+    const settings = await h.repository.update((s) => ({
+      ...s,
+      profiles: s.profiles.map((p) => ({
+        ...p,
+        privacy: { ...p.privacy, storeRawMessages: true },
+      })),
+    }));
+    await h.receive('Where is your shop?', 'b');
+    expect(await h.controller.assistantSnapshot(settings)).toMatchObject({
+      candidate: { question: 'Where is your shop?', answer: h.output.reply },
+    });
+    expect(JSON.stringify(h.local.values)).not.toContain('Where is your shop?');
+    await h.receive('Where is your shop?', 'c');
+    expect(h.requests).toHaveLength(3);
+    expect(await h.controller.assistantSnapshot(settings)).not.toHaveProperty(
+      'candidate',
+    );
+  });
+});
 describe('background automatic reply authorization', () => {
   async function enableBackground(h: Awaited<ReturnType<typeof setup>>) {
     await h.repository.update((settings) => ({

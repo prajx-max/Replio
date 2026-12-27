@@ -85,6 +85,38 @@ async function start(
   };
 }
 describe('bounded message observation diagnostics', () => {
+  it('updates Contact info from the manually opened panel without clicking, editing or transmitting the phone', async () => {
+    const h = await start();
+    const latest = () =>
+      h.events.filter((event) => event.type === 'ADAPTER_STATUS').at(-1)
+        ?.status;
+    expect(latest()?.contactInfo).toBe('PANEL_NOT_FOUND');
+    const editor = document.querySelector<HTMLElement>('[contenteditable]')!;
+    editor.textContent = 'My local draft';
+    const click = vi.spyOn(HTMLElement.prototype, 'click');
+    const panel = document.createElement('aside');
+    panel.dataset.testid = 'drawer-right';
+    panel.innerHTML =
+      '<header>Contact info</header><section><h2>Fixture customer</h2><span dir="ltr">+1 202 555 0143</span></section>';
+    document.body.append(panel);
+    await settle(h.adapter);
+    expect(latest()?.contactInfo).toBe('NUMBER_VISIBLE');
+    expect(JSON.stringify(h.events)).not.toContain('555 0143');
+    expect(h.events.every((event) => event.type === 'ADAPTER_STATUS')).toBe(
+      true,
+    );
+    expect(click).not.toHaveBeenCalled();
+    expect(editor.textContent).toBe('My local draft');
+    panel.remove();
+    await settle(h.adapter);
+    expect(latest()?.contactInfo).toBe('PANEL_NOT_FOUND');
+    await h.adapter.configure({ ...config, enabled: false });
+    expect(latest()).not.toHaveProperty('contactInfo');
+    await h.adapter.configure(config);
+    document.getElementById('main')!.remove();
+    await settle(h.adapter);
+    expect(latest()).not.toHaveProperty('contactInfo');
+  });
   it.each(['accepted', 'rejected', 'error'] as const)(
     'reports %s worker handoff without customer data',
     async (result) => {
@@ -579,6 +611,32 @@ function contextFrom(events: AdapterRequest[]): AdapterContext {
   return status.status.context;
 }
 describe('source-bound automatic native sending', () => {
+  // jsdom has no clipboard event constructors. Chromium covers the real
+  // event and transfer across the content script boundary in live-workflow.
+  function stubPaste() {
+    vi.stubGlobal(
+      'DataTransfer',
+      class {
+        private readonly data = new Map<string, string>();
+        setData(type: string, value: string) {
+          this.data.set(type, value);
+        }
+        getData(type: string) {
+          return this.data.get(type) ?? '';
+        }
+      },
+    );
+    vi.stubGlobal(
+      'ClipboardEvent',
+      class extends Event {
+        readonly clipboardData;
+        constructor(type: string, init: ClipboardEventInit) {
+          super(type, init);
+          this.clipboardData = init.clipboardData;
+        }
+      },
+    );
+  }
   async function automatic(
     authorize?: () => Promise<unknown>,
     enabled = true,
@@ -620,6 +678,221 @@ describe('source-bound automatic native sending', () => {
     };
     return { ...current, composer, button, click, node, command };
   }
+  it('waits for a controlled editor to paste a multiline menu exactly once', async () => {
+    stubPaste();
+    const h = await automatic(undefined, true, { backgroundReplies: true });
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    h.command.text =
+      'Hi!\n1. Track an application\n2. Request a callback\n3. Something else';
+    const paste = vi.fn((event: ClipboardEvent) => {
+      event.preventDefault();
+      const lines = event.clipboardData?.getData('text/plain').split('\n');
+      setTimeout(() => {
+        for (const line of lines ?? []) {
+          const paragraph = document.createElement('p');
+          paragraph.textContent = line;
+          h.composer.append(paragraph);
+        }
+      }, 80);
+    });
+    h.composer.addEventListener('paste', paste);
+    const sending = h.adapter.autoSend(h.command);
+    expect(h.click).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(150);
+    expect((await sending).state).toBe('SENT');
+    expect(paste).toHaveBeenCalledOnce();
+    expect(paste.mock.calls[0]?.[0].clipboardData?.getData('text/html')).toBe(
+      '',
+    );
+    expect(document.execCommand).not.toHaveBeenCalled();
+    expect(h.click).toHaveBeenCalledOnce();
+  });
+  it('uses one native text insertion if a plain editor ignores the paste', async () => {
+    stubPaste();
+    const h = await automatic();
+    h.command.text = 'Hello!\n\n1. Track\n2. Call';
+    expect((await h.adapter.autoSend(h.command)).state).toBe('SENT');
+    expect(document.execCommand).toHaveBeenCalledExactlyOnceWith(
+      'insertText',
+      false,
+      h.command.text,
+    );
+    expect(h.click).toHaveBeenCalledOnce();
+  });
+  it('does not append or click when an editor joins the menu lines', async () => {
+    stubPaste();
+    const h = await automatic(undefined, true, {
+      selectors: { ...defaultSelectors, sendButtonWaitMs: 250 },
+    });
+    h.command.text = 'Hi!\n1. Track\n2. Callback';
+    h.composer.addEventListener('paste', (event) => {
+      h.composer.textContent =
+        event.clipboardData?.getData('text/plain').replaceAll('\n', '') ?? '';
+    });
+    const sending = h.adapter.autoSend(h.command);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await sending).toEqual({
+      state: 'BLOCKED',
+      reason: 'DRAFT_MISMATCH',
+    });
+    expect(h.composer.textContent).toBe('Hi!1. Track2. Callback');
+    expect(document.execCommand).not.toHaveBeenCalled();
+    expect(
+      h.events.some((event) => event.type === 'ADAPTER_AUTHORIZE_SEND'),
+    ).toBe(false);
+    expect(h.click).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['role and label', '<div role="button" aria-label="Send"></div>'],
+    [
+      'modern icon',
+      '<div role="button" aria-label="Enviar"><span aria-hidden="true" data-icon="wds-ic-send-filled"></span></div>',
+    ],
+    ['classic icon', '<button><span data-icon="send"></span></button>'],
+    ['title', '<button title="Send message"></button>'],
+    ['test id', '<button><span data-testid="send"></span></button>'],
+    [
+      'multiple markers on one action',
+      '<button aria-label="Send message"><span data-icon="send"></span></button>',
+    ],
+  ])(
+    'resolves %s after the microphone swaps, ignoring hidden and disabled matches',
+    async (_kind, html) => {
+      const h = await automatic();
+      h.button.setAttribute('aria-label', 'Voice message');
+      h.button.innerHTML = '<span data-icon="mic"></span>';
+      const decoy = document.createElement('div');
+      decoy.innerHTML =
+        '<button aria-label="Send" hidden></button><button data-testid="compose-btn-send" aria-disabled="true"></button><div style="display:none"><button aria-label="Send"></button></div>';
+      const wrong = vi.fn();
+      decoy.onclick = wrong;
+      h.button.before(decoy);
+      const sending = h.adapter.autoSend(h.command);
+      await vi.advanceTimersByTimeAsync(70);
+      const holder = document.createElement('div');
+      holder.innerHTML = html;
+      const onSend = vi.fn(() => {
+        h.composer.textContent = '';
+      });
+      holder.onclick = onSend;
+      h.button.replaceWith(holder);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await sending).toEqual({
+        state: 'SENT',
+        reason: 'ACCEPTED_BY_WHATSAPP',
+      });
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(h.click).not.toHaveBeenCalled();
+      expect(wrong).not.toHaveBeenCalled();
+    },
+  );
+  it('follows a verified Send remount during worker authorization in the same footer only', async () => {
+    const replacement = document.createElement('button');
+    replacement.innerHTML = '<span data-icon="send"></span>';
+    const h = await automatic(async () => {
+      h.button.replaceWith(replacement);
+      return { ok: true };
+    });
+    const onSend = vi.fn(() => {
+      h.composer.textContent = '';
+    });
+    replacement.onclick = onSend;
+    expect((await h.adapter.autoSend(h.command)).state).toBe('SENT');
+    expect(h.click).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledOnce();
+  });
+  it('does not click either of two eligible controls after authorization', async () => {
+    const h = await automatic(async () => {
+      h.button.insertAdjacentHTML(
+        'afterend',
+        '<button><span data-icon="send"></span></button>',
+      );
+      return { ok: true };
+    });
+    const clicked = vi.fn();
+    h.button.parentElement!.addEventListener('click', clicked);
+    expect(await h.adapter.autoSend(h.command)).toEqual({
+      state: 'BLOCKED',
+      reason: 'SEND_UNAVAILABLE',
+    });
+    expect(clicked).not.toHaveBeenCalled();
+    expect(h.composer.textContent).toBe(h.command.text);
+  });
+  it('waits for a late Send icon to become active and never clicks the microphone', async () => {
+    const h = await automatic();
+    h.button.removeAttribute('aria-label');
+    h.button.innerHTML =
+      '<span data-icon="mic"></span><span data-icon="send" hidden></span>';
+    const sending = h.adapter.autoSend(h.command);
+    await vi.advanceTimersByTimeAsync(1750);
+    expect(h.click).not.toHaveBeenCalled();
+    h.button.innerHTML =
+      '<span data-icon="mic" hidden></span><span data-icon="send" aria-hidden="true"></span>';
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await sending).state).toBe('SENT');
+    expect(h.click).toHaveBeenCalledOnce();
+  });
+  it('reports composer and Send changes without exposing any draft text', async () => {
+    const h = await automatic();
+    const status = () =>
+      h.events.filter((e) => e.type === 'ADAPTER_STATUS').at(-1)?.status;
+    h.button.removeAttribute('aria-label');
+    h.button.innerHTML = '<span data-icon="mic"></span>';
+    await settle(h.adapter);
+    expect(status()?.sendControl).toBe('EMPTY');
+    h.composer.textContent = 'Private operator draft';
+    await settle(h.adapter);
+    expect(status()?.sendControl).toBe('MISSING');
+    h.button.disabled = true;
+    h.button.firstElementChild?.setAttribute('data-icon', 'send');
+    await settle(h.adapter);
+    expect(status()?.sendControl).toBe('DISABLED');
+    h.button.disabled = false;
+    await settle(h.adapter);
+    expect(status()?.sendControl).toBe('READY');
+    expect(status()?.matches.sendButton).toBe(4);
+    h.button.insertAdjacentHTML(
+      'afterend',
+      '<button aria-label="Send"></button>',
+    );
+    await settle(h.adapter);
+    expect(status()?.sendControl).toBe('AMBIGUOUS');
+    h.composer.innerHTML = '<img>';
+    await settle(h.adapter);
+    expect(status()?.sendControl).toBe('UNREADABLE');
+    h.composer.remove();
+    await settle(h.adapter);
+    expect(status()?.sendControl).toBe('NO_COMPOSER');
+    expect(JSON.stringify(h.events)).not.toContain('Private operator draft');
+    expect(h.click).not.toHaveBeenCalled();
+  });
+  it('rejects controls in other footers and popups, and hidden markers inside other actions', async () => {
+    const h = await automatic(undefined, true, {
+      selectors: { ...defaultSelectors, sendButtonWaitMs: 250 },
+    });
+    h.button.removeAttribute('aria-label');
+    h.button.innerHTML = '<span style="display:none" data-icon="send"></span>';
+    h.button.insertAdjacentHTML(
+      'afterend',
+      '<div role="dialog"><button aria-label="Send"></button></div>',
+    );
+    h.button
+      .closest('footer')!
+      .insertAdjacentHTML(
+        'beforebegin',
+        '<footer><button aria-label="Send"></button></footer>',
+      );
+    const clicked = vi.fn();
+    document.getElementById('main')!.addEventListener('click', clicked);
+    const sending = h.adapter.autoSend(h.command);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await sending).toEqual({
+      state: 'BLOCKED',
+      reason: 'SEND_UNAVAILABLE',
+    });
+    expect(clicked).not.toHaveBeenCalled();
+    expect(h.composer.textContent).toBe(h.command.text);
+  });
   it('inserts and clicks native Send once for the exact new incoming source with opaque IDs', async () => {
     const current = await automatic();
     expect(await current.adapter.autoSend(current.command)).toEqual({
@@ -878,7 +1151,7 @@ describe('source-bound automatic native sending', () => {
     const current = await automatic();
     current.button.remove();
     const sending = current.adapter.autoSend(current.command);
-    await vi.advanceTimersByTimeAsync(1600);
+    await vi.advanceTimersByTimeAsync(3100);
     expect(await sending).toEqual({
       state: 'BLOCKED',
       reason: 'SEND_UNAVAILABLE',

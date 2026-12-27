@@ -82,6 +82,31 @@ export class ComposerInsertion {
   get interrupted() {
     return this.edited || !this.attached;
   }
+  private pasteLines(element: HTMLElement): boolean {
+    if (
+      !/[\r\n]/.test(this.text) ||
+      typeof DataTransfer !== 'function' ||
+      typeof ClipboardEvent !== 'function'
+    )
+      return false;
+    // A controlled editor can discard paragraph breaks from insertText.
+    // Offer only plain text to its paste handler, without using the OS clipboard.
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', this.text.replace(/\r\n?/g, '\n'));
+    const event = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clipboardData,
+    });
+    // A cancelled paste may be applied asynchronously. Never write twice,
+    // even if the editor rendered only part of the reply or was replaced.
+    return (
+      !element.dispatchEvent(event) ||
+      this.element !== element ||
+      composerText(element) !== ''
+    );
+  }
   insert(): boolean {
     const element = this.element;
     if (!element || composerText(element) !== '') return false;
@@ -90,12 +115,22 @@ export class ComposerInsertion {
     this.inserting = true;
     try {
       element.focus();
+      if (this.element !== element || composerText(element) !== '')
+        return false;
       const selection = this.document.getSelection();
       const range = this.document.createRange();
       range.selectNodeContents(element);
       range.collapse(false);
       selection?.removeAllRanges();
       selection?.addRange(range);
+      if (this.pasteLines(element)) return true;
+      if (
+        this.document.activeElement !== element ||
+        !selection?.anchorNode ||
+        !element.contains(selection.anchorNode) ||
+        !selection.isCollapsed
+      )
+        return false;
       return this.document.execCommand('insertText', false, this.text);
     } finally {
       this.inserting = false;

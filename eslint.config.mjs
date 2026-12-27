@@ -6,7 +6,10 @@ export default tseslint.config(
     ignores: [
       '**/dist/**',
       '**/dist-fixture/**',
+      'apps/extension/dist-business/**',
+      'apps/extension/dist-business-fixture/**',
       'apps/api/public/setup.js',
+      'apps/api/public/campaigns.js',
       '**/node_modules/**',
       '**/coverage/**',
       '.pnpm-*/**',

@@ -6,6 +6,8 @@
   "scripts": {
     "build": "vite build && vite build --config vite.content.config.ts",
     "build:fixture": "vite build --mode fixture && vite build --config vite.content.config.ts --mode fixture",
+    "build:business": "vite build --mode business && vite build --config vite.content.config.ts --mode business",
+    "build:business-fixture": "vite build --mode business-fixture && vite build --config vite.content.config.ts --mode business-fixture",
     "dev": "vite --host 127.0.0.1",
     "preview": "vite preview --host 127.0.0.1"
   },

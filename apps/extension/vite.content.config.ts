@@ -3,7 +3,9 @@ import { fileURLToPath } from 'node:url';
 
 export default defineConfig(({ mode }) => ({
   build: {
-    outDir: mode === 'fixture' ? 'dist-fixture' : 'dist',
+    outDir: ['fixture', 'business', 'business-fixture'].includes(mode)
+      ? `dist-${mode}`
+      : 'dist',
     emptyOutDir: false,
     target: 'chrome116',
     sourcemap: false,

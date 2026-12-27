@@ -9,6 +9,7 @@ import {
   selectorsV4,
   selectorsV5,
   selectorsV6,
+  selectorsV7,
 } from '@assistant/contracts';
 
 export interface StorageArea {
@@ -43,6 +44,7 @@ export class SettingsRepository {
           selectorsV4,
           selectorsV5,
           selectorsV6,
+          selectorsV7,
         ].some(
           (pack) => JSON.stringify(settings.selectors) === JSON.stringify(pack),
         )

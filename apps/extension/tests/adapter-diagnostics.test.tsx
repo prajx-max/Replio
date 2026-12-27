@@ -90,7 +90,157 @@ async function diagnosticState(
   return state;
 }
 
+describe('WhatsApp Send diagnostics', () => {
+  it.each([
+    ['EMPTY', 'Idle · Message box empty', /microphone until you type/],
+    ['READY', 'Ready', /can see the Send button/],
+    ['DISABLED', 'Unavailable', /hidden or disabled Send/],
+    ['MISSING', 'Missing with draft', /while the draft is present/],
+    ['AMBIGUOUS', 'Multiple matches', /more than one possible Send/],
+    ['UNREADABLE', 'Cannot verify draft', /check the message box contents/],
+    ['NO_COMPOSER', 'Waiting for message box', /Open a WhatsApp chat/],
+  ] as const)(
+    'explains %s and reports only the status code',
+    async (control, label, hint) => {
+      const state = await diagnosticState(true, true);
+      if (!state.live) throw new Error('Missing fixture chat');
+      state.live.status.sendControl = control;
+      const index = control === 'READY' ? 2 : -1;
+      state.live.status.matches.sendButton = index;
+      render(<AdapterDiagnostics state={state} busy={false} act={vi.fn()} />);
+      const row = screen.getByText('sendButton').parentElement;
+      expect(row?.textContent).toContain(label);
+      expect(row?.textContent).not.toContain('Not found');
+      expect(screen.getByText(hint)).toBeTruthy();
+      expect(screen.queryByText(/stopped the last automatic reply/)).toBeNull();
+      const report = screen.getByLabelText<HTMLTextAreaElement>(
+        'Structural diagnostic report',
+      ).value;
+      expect(JSON.parse(report)).toMatchObject({
+        sendControl: control,
+        matches: { sendButton: index },
+      });
+      expect(report).not.toMatch(/private|secret-api-key|9998887770/i);
+    },
+  );
+  it.each([
+    ['EMPTY', 'SEND_UNAVAILABLE', /could not verify the Send button/],
+    ['READY', 'DRAFT_MISMATCH', /check the text and line breaks/i],
+  ] as const)(
+    'separates the %s control from the last blocked reply',
+    async (control, reason, message) => {
+      const state = await diagnosticState(true, true);
+      if (!state.live) throw new Error('Missing fixture chat');
+      state.live.status.sendControl = control;
+      state.live.status.matches.sendButton = control === 'READY' ? 0 : -1;
+      state.live.suggestion = {
+        id: 'private-suggestion-id',
+        state: 'READY',
+        reply: 'Private generated reply',
+        needsHuman: false,
+        provider: 'gemini',
+        model: 'private-model-name',
+        error: '',
+        delivery: { state: 'BLOCKED', reason },
+      };
+      render(<AdapterDiagnostics state={state} busy={false} act={vi.fn()} />);
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(screen.getByText(/stopped the last automatic reply/)).toBeTruthy();
+      const report = screen.getByLabelText<HTMLTextAreaElement>(
+        'Structural diagnostic report',
+      ).value;
+      expect(JSON.parse(report)).toMatchObject({
+        sendControl: control,
+        currentReply: { delivery: 'BLOCKED', deliveryReason: reason },
+      });
+      expect(report).not.toMatch(/private/i);
+    },
+  );
+  it('does not assume a missing match from older adapters means an empty composer', async () => {
+    const state = await diagnosticState(true, true);
+    render(<AdapterDiagnostics state={state} busy={false} act={vi.fn()} />);
+    expect(screen.getByText('No match yet')).toBeTruthy();
+    expect(
+      screen.getByText(/Reload Replio and refresh WhatsApp Web/),
+    ).toBeTruthy();
+    const report = screen.getByLabelText<HTMLTextAreaElement>(
+      'Structural diagnostic report',
+    ).value;
+    expect(JSON.parse(report)).toMatchObject({ sendControl: null });
+  });
+});
+
+describe('Contact info diagnostics', () => {
+  it.each([
+    ['PANEL_NOT_FOUND', 'Panel not detected'],
+    ['NAME_NOT_FOUND', 'Chat name not matched'],
+    ['PHONE_NOT_FOUND', 'Number not detected'],
+    ['AMBIGUOUS_PHONE', 'Multiple numbers detected'],
+    ['MULTIPLE_PANELS', 'Multiple panels detected'],
+    ['NUMBER_VISIBLE', 'Number visible'],
+  ] as const)('shows %s without starting a campaign', async (code, label) => {
+    const state = await diagnosticState(true, true);
+    if (!state.live) throw new Error('Missing fixture chat');
+    state.live.status.contactInfo = code;
+    const act = vi.fn();
+    render(<AdapterDiagnostics state={state} busy={false} act={act} />);
+    expect(
+      screen.getByText('Contact info').parentElement?.textContent,
+    ).toContain(label);
+    expect(screen.getByText(/check sends no messages/)).toBeTruthy();
+    const report = screen.getByLabelText<HTMLTextAreaElement>(
+      'Structural diagnostic report',
+    ).value;
+    expect(JSON.parse(report)).toMatchObject({ contactInfo: code });
+    expect(report).not.toMatch(/private|secret-api-key|9998887770/i);
+    expect(act).not.toHaveBeenCalled();
+  });
+  it('omits the indicator for older adapters or unexpected contact fields', async () => {
+    const state = await diagnosticState(true, true);
+    if (!state.live) throw new Error('Missing fixture chat');
+    const ui = <AdapterDiagnostics state={state} busy={false} act={vi.fn()} />;
+    const { rerender } = render(ui);
+    expect(screen.queryByText('Contact info')).toBeNull();
+    Object.assign(state.live.status, {
+      contactInfo: 'Private phone 9998887770',
+    });
+    rerender(<AdapterDiagnostics state={state} busy={false} act={vi.fn()} />);
+    const report = screen.getByLabelText<HTMLTextAreaElement>(
+      'Structural diagnostic report',
+    ).value;
+    expect(screen.queryByText('Contact info')).toBeNull();
+    expect(JSON.parse(report)).toMatchObject({ contactInfo: null });
+    expect(report).not.toMatch(/private|9998887770/i);
+  });
+});
+
 describe('background diagnostic report', () => {
+  it('keeps recent campaign counts and failure codes separate from the idle reply adapter', async () => {
+    const state = await diagnosticState(true, true);
+    state.live = null;
+    state.webCampaign = [
+      { row: 2, code: 'WEB_NO_NUMBER', detail: 'PHONE_NOT_FOUND' },
+      { row: 3, code: 'WEB_TAB', detail: null },
+    ];
+    const { rerender } = render(
+      <AdapterDiagnostics state={state} busy={false} act={vi.fn()} />,
+    );
+    const report = () =>
+      screen.getByLabelText<HTMLTextAreaElement>('Structural diagnostic report')
+        .value;
+    expect(JSON.parse(report())).toMatchObject({
+      adapterReported: false,
+      sendControl: null,
+      webCampaign: state.webCampaign,
+    });
+    expect(report()).not.toMatch(/private|secret-api-key|9998887770/i);
+    Object.assign(state.webCampaign[0]!, {
+      title: 'Private contact 9998887770',
+    });
+    rerender(<AdapterDiagnostics state={state} busy={false} act={vi.fn()} />);
+    expect(JSON.parse(report())).toMatchObject({ webCampaign: [] });
+    expect(report()).not.toMatch(/private|secret-api-key|9998887770/i);
+  });
   it('reports the active saved policy and adapter flags without customer data or credentials', async () => {
     vi.stubGlobal('chrome', {
       runtime: { getManifest: () => ({ version: '0.7.0' }) },

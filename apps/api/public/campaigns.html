@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WhatsApp connection · Replio</title>
+    <link rel="stylesheet" href="/setup.css" />
+    <link rel="stylesheet" href="/campaigns.css" />
+    <script type="module" src="/campaigns.js"></script>
+  </head>
+  <body>
+    <header>
+      <span class="mark" aria-hidden="true">▤</span>
+      <strong>Replio <small>AI Business Assistant</small></strong>
+      <span class="badge">Local setup</span>
+    </header>
+    <main>
+      <p class="eyebrow">CAMPAIGNS</p>
+      <h1>Connect WhatsApp Business</h1>
+      <p class="intro">
+        Use your WhatsApp Cloud API details from Meta. Saving creates a campaign
+        pairing code for this business. No messages are sent during setup.
+      </p>
+      <form id="configuration" autocomplete="off">
+        <fieldset id="fields" disabled>
+          <legend>Sender details</legend>
+          <label for="profile">Business profile ID</label>
+          <input id="profile" readonly />
+          <div class="grid">
+            <div>
+              <label for="phoneNumberId">Phone number ID</label>
+              <input
+                id="phoneNumberId"
+                inputmode="numeric"
+                required
+                maxlength="24"
+                pattern="[1-9][0-9]{0,23}"
+                aria-describedby="metaHelp"
+              />
+            </div>
+            <div>
+              <label for="wabaId">WhatsApp Business Account ID</label>
+              <input
+                id="wabaId"
+                inputmode="numeric"
+                required
+                maxlength="24"
+                pattern="[1-9][0-9]{0,23}"
+                aria-describedby="metaHelp"
+              />
+            </div>
+          </div>
+          <p class="hint" id="metaHelp">
+            Copy both numeric IDs from your WhatsApp API setup in Meta. The
+            phone number ID is separate from the phone number customers dial.
+          </p>
+          <label for="accessToken">Meta access token</label>
+          <input
+            id="accessToken"
+            type="password"
+            required
+            minlength="8"
+            maxlength="4096"
+            autocomplete="new-password"
+            spellcheck="false"
+            aria-describedby="tokenHelp"
+          />
+          <p class="hint" id="tokenHelp">
+            The token stays on the local backend for requests to Meta. Use one
+            that can read templates and send messages.
+          </p>
+          <label for="remember">
+            <input
+              type="checkbox"
+              id="remember"
+              aria-describedby="storageHelp"
+            />Remember connection on this PC
+          </label>
+          <p class="hint" id="storageHelp">
+            Leave unchecked to forget the connection when the backend stops. On
+            a trusted computer, you can save the token and pairing code in a
+            private, unencrypted environment file.
+          </p>
+          <button id="save" type="submit">Save WhatsApp connection</button>
+        </fieldset>
+        <p id="message" role="status" aria-live="polite">
+          Loading this business…
+        </p>
+      </form>
+      <section id="pairing" hidden aria-labelledby="pairTitle">
+        <div class="heading">
+          <h2 id="pairTitle" tabindex="-1">Pair with Replio</h2>
+          <span class="badge" id="storageType"></span>
+        </div>
+        <p>
+          In the extension, open <strong>Campaigns</strong> and paste this code.
+          Anyone with the code and access to this backend can use the
+          connection. Keep it private.
+        </p>
+        <label for="code">Campaign pairing code</label>
+        <div class="pair-controls">
+          <input id="code" readonly autocomplete="off" spellcheck="false" />
+          <button id="copy" type="button">Copy pairing code</button>
+        </div>
+        <p id="copyStatus" role="status" aria-live="polite"></p>
+        <button class="quiet" id="clear" type="button">
+          Remove connection
+        </button>
+      </section>
+    </main>
+  </body>
+</html>

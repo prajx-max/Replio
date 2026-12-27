@@ -90,6 +90,7 @@ export const SelectorPackSchema = z.strictObject({
   messageText: z.array(z.string().min(1).max(300)).min(1).max(8),
   composer: z.array(z.string().min(1).max(300)).min(1).max(8),
   sendButton: z.array(z.string().min(1).max(300)).min(1).max(8),
+  sendButtonWaitMs: z.number().int().min(250).max(5000).optional(),
   unread: UnreadSelectorsSchema.optional(),
   themeDirection: z
     .strictObject({
@@ -174,12 +175,30 @@ export const selectorsV6 = SelectorPackSchema.parse({
   version: 6,
   unread: unreadSelectorsV6,
 });
-export const defaultSelectors = SelectorPackSchema.parse({
+export const selectorsV7 = SelectorPackSchema.parse({
   ...selectorsV6,
   version: 7,
   unread: defaultUnreadSelectors,
 });
+export const defaultSelectors = SelectorPackSchema.parse({
+  ...selectorsV7,
+  version: 8,
+  sendButtonWaitMs: 3000,
+  // Exact markers only. The composer resolver also requires a single enabled
+  // button inside the current editor's footer, never a generic icon button.
+  sendButton: [
+    '#main footer button[aria-label="Send" i]',
+    '#main footer [data-testid="compose-btn-send"]',
+    '#main footer [role="button"][aria-label="Send" i]',
+    '#main footer :is(button, [role="button"]):is([aria-label="Send message" i], [aria-label="Send (Enter)" i], [title="Send" i], [title="Send message" i])',
+    '#main footer [data-icon="send"]',
+    '#main footer [data-icon="wds-ic-send-filled"]',
+    '#main footer [data-icon="wds-ic-send"]',
+    '#main footer [data-testid="send"]',
+  ],
+});
 export const AdapterConfigSchema = z.strictObject({
+  campaignOnly: z.boolean().optional(),
   buildVersion: z.string().max(30).optional(),
   profileId: IdSchema,
   enabled: z.boolean(),
@@ -286,6 +305,27 @@ export const AdapterStatusSchema = z.strictObject({
   ready: z.boolean(),
   context: AdapterContextSchema.nullable(),
   matches: z.record(z.enum(selectorNames), z.number().int().min(-1).max(7)),
+  contactInfo: z
+    .enum([
+      'PANEL_NOT_FOUND',
+      'NAME_NOT_FOUND',
+      'PHONE_NOT_FOUND',
+      'AMBIGUOUS_PHONE',
+      'MULTIPLE_PANELS',
+      'NUMBER_VISIBLE',
+    ])
+    .optional(),
+  sendControl: z
+    .enum([
+      'NO_COMPOSER',
+      'EMPTY',
+      'READY',
+      'DISABLED',
+      'MISSING',
+      'AMBIGUOUS',
+      'UNREADABLE',
+    ])
+    .optional(),
   structure: AdapterStructureSchema.optional(),
   unreadPending: z.number().int().min(0).max(10000).optional(),
   unreadDiagnostics: z
@@ -389,6 +429,7 @@ export const AutoSendResultSchema = z.strictObject({
     'ACCEPTED_BY_WHATSAPP',
     'CONTEXT_CHANGED',
     'COMPOSER_BUSY',
+    'DRAFT_MISMATCH',
     'SEND_UNAVAILABLE',
     'AUTHORIZATION_REVOKED',
     'SEND_UNCONFIRMED',

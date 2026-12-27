@@ -13,6 +13,9 @@ docs/BUILD_WORKFLOW_SOURCE.md
 .browser-cache/
 artifacts/
 **/dist-fixture/
+apps/extension/dist-business/
+apps/extension/dist-business-fixture/
 apps/api/public/setup.js
+apps/api/public/campaigns.js
 test-results/
 playwright-report/

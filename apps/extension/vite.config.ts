@@ -14,7 +14,7 @@ export default defineConfig(({ mode }) => ({
           type: 'asset',
           fileName: 'manifest.json',
           source: JSON.stringify(
-            mode === 'fixture'
+            mode === 'fixture' || mode === 'business-fixture'
               ? {
                   ...manifest,
                   name: `${manifest.name} [TEST FIXTURE]`,
@@ -40,7 +40,13 @@ export default defineConfig(({ mode }) => ({
                       ),
                   },
                 }
-              : manifest,
+              : mode === 'business'
+                ? {
+                    ...manifest,
+                    name: `${manifest.name} [Business preview]`,
+                    version: '0.11.2',
+                  }
+                : manifest,
             null,
             2,
           ),
@@ -49,7 +55,9 @@ export default defineConfig(({ mode }) => ({
     },
   ],
   build: {
-    outDir: mode === 'fixture' ? 'dist-fixture' : 'dist',
+    outDir: ['fixture', 'business', 'business-fixture'].includes(mode)
+      ? `dist-${mode}`
+      : 'dist',
     target: 'chrome116',
     sourcemap: false,
     rolldownOptions: {

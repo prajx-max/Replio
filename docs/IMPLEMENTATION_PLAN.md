@@ -145,3 +145,73 @@ The crash recovery report shows background eligibility and an earlier accepted i
 ## Current repair boundary — Unread sidebar continuity (0.7.3)
 
 The user shows a reply sent in the open conversation while another visible unread badge stays unopened. Reproduce lost unread arrivals when WhatsApp detaches and reattaches an observed row, rewrites its title with the same value, or replaces the sidebar while a verified candidate waits. Retain brief row continuity only with stable identity and preserve original freshness. Retry an unread check invalidated by a concurrent settings revision within a bounded window. Explain skipped unread checks with sanitized reasons. Preserve the single eligible tab, pause, hours, draft, consent, destination proof and duplicate guards. Verify synthetic sidebar reordering and concurrent replies, run the full checks and build 0.7.3. Confirm the live behavior separately.
+
+## Current release boundary — Replio 0.8.0
+
+This user-authorized release combines per-chat conversation memory, configurable intelligent menus, local semantic matching for approved public answers and a per-business AI usage and savings dashboard. Extend the authenticated backend's prompt with bounded optional context. Keep local decisions inside the existing delivery checks. Preserve all existing profiles and consent choices. Verify both modes, fast replies, resets, expiry, privacy, worker restart, stale approvals, profile isolation and estimates with fictional data and Chromium. Stop at the verified local build. Live tracking integrations, automatic learning from private conversations, outbound campaigns and hosted services are outside this release.
+
+## Current repair boundary — WhatsApp Send control (extension 0.8.1)
+
+The operator reported an inserted automatic reply that remained unsent and showed a numbered menu with its line breaks missing. Preserve multiline text during insertion, repair scoped Send detection and distinguish an idle composer, a changed draft and a blocked action in diagnostics. Keep consent, source identity, duplicate protection and exact draft verification intact. Test multiline menus, dynamic controls, disabled or ambiguous matches, remounts, settings upgrades and safe failure with fictional chats. Stop after the verified local build.
+
+## Reviewed spreadsheet campaigns (0.9.0)
+
+The operator chose the extension as the control panel and the official WhatsApp Business API as the only campaign sender. Import local Excel or CSV exports, map numbers and messages, personalize approved template parameters or respond within a customer service window, review and confirm consenting recipients, start, pause, resume, stop and export results. Protect backend credentials, isolate businesses, honor opt-outs and prevent duplicate or uncertain retries. Use simulated recipients and API responses to verify the workflow and stop at a local build. Live sends, web automation for campaigns, scheduled jobs, media, delivery webhooks and live Google account sync are outside this milestone.
+
+### Campaign repair (extension 0.9.1)
+
+Distinguish local Indian mobile candidates from malformed numbers, offer an explicit +91 correction and make the approved-template path clear for first contact. Verify normalization, consent and deduplication across alternate formats, plus the complete reviewed first-message flow with a simulated sender. Stop at the verified local build.
+
+## Current release boundary — Reviewed WhatsApp Web campaigns (0.10.0)
+
+The operator explicitly changed the API-only rule. Keep the API sender available and add an independent WhatsApp Web choice. Use the existing local spreadsheet preview, a single operator Start for consenting recipients, exact row text, direct phone navigation and verified one-at-a-time sending. Keep recipient checks, suppression, duplicate and interruption safeguards. No live recipients, private WhatsApp interfaces, evasion, scraping, unattended scheduling or deployment. Stop after local verification using simulated destinations.
+
+### Campaign loading repair (extension 0.10.1)
+
+Wait through the loading screen and partial conversation before staging a reviewed row. Verify the full visible number even when the header contains toolbar controls. Report why a row stopped. Test slow and interrupted navigation, wrong numbers, existing drafts and exact per-row sends in local simulations only. Stop at the verified local build.
+
+### Saved-contact campaign repair (extension 0.10.2)
+
+Verify the international number behind a saved contact name in the active chat. Distinguish unavailable numbers from operator interruptions. Test reviewed rows using local simulations of direct phone IDs, opaque identifiers, delayed Contact info, conflicting numbers, duplicate protection and switched chats. Stop at a verified local build.
+
+### Contact info compatibility repair (extension 0.10.3)
+
+Handle visible numbers in nested and unmarked contact identity sections and an empty composer replaced as the panel opens. Reject ambiguous, unrelated or stale fields. Include profile-scoped, session-only Web campaign outcomes in the structural report. Verify with local simulated chats, including conversations whose outgoing messages are recognized by theme alone. No live campaign or deployment.
+
+### Contact info detection repair (extension 0.10.4)
+
+Address repeated `PANEL_NOT_FOUND` results with plain and icon-bearing title bars. Provide a read-only check in adapter diagnostics for the active conversation. Preserve existing identity checks and stop after local simulated verification.
+
+### WhatsApp Business contact control repair (extension 0.10.5)
+
+Open the selected contact through the separate Business header button. Distinguish an active campaign from an unavailable adapter. Test an empty chat gaining its first peer ID, ambiguous controls, changed identities and two saved recipients with exact spreadsheet messages. Stop after local simulated verification without contacting customers.
+
+### Paused contact repair (extension 0.10.6)
+
+Check an operator pause against the verified chat before inserting any spreadsheet text. Record a confirmed pause as a skipped row, preserve the pause and duplicate journal, and keep the remaining reviewed rows eligible. Test restart after three previous attempts, a paused saved contact, edits, profile changes and failed pause lookups. Stop after local verification with simulated chats.
+
+### Unverified saved-contact recovery (extension 0.10.8)
+
+The operator reports that the campaign gets stuck on a saved business contact when the Contact info panel lacks a phone number. Bound verification retries to approximately 12 seconds after the chat loads. Skip a recipient that remains unverified before any draft or send claim, and continue with the next eligible row after the configured delay. Recover from an obstructing panel only when it was opened by the current campaign and the conversation and empty message box can be rechecked. Preserve direct phone links, consent, operator pause, interruption and duplicate protections. An unsafe draft or uncertain send still stops the batch.
+
+Verify the unavailable-number case with a simulated saved business contact followed by another eligible recipient. Check that no text or click is sent to the unverified row, the next row can proceed, and existing recovery and authorization tests still pass. Stop after the verified local build.
+
+### Contact info layout recovery (extension 0.10.9)
+
+The operator reports a repeated stop at a Business contact with no visible number and an empty composer. Address the case where opening Contact info replaces conversation elements and invalidates the initial identity check. Permit skipping the unverified row before draft insertion or a send claim when the same campaign document is still authorized and a single empty composer is available without a blocking dialog. Verify each subsequent row independently using its own phone link. Preserve stopping behavior for existing or uncertain drafts and sends, operator interaction, unrelated dialogs and loss of campaign authority.
+
+Use simulated contacts to test a layout replacement during verification, followed by a verified recipient that can receive the reviewed message. Verify that the skipped row remains unsent and that the established safety checks continue to pass. Stop at the verified local build.
+
+### Automatic verified contact memory (extension 0.11.0)
+
+The operator requests automatic sending to saved and Business contacts whose number is no longer displayed. Introduce a bounded session memory of independently verified phone and visible opaque chat ID pairs using salted, profile- and tab-scoped fingerprints. Reuse a current matching ID for a later reviewed campaign row without asking the operator to verify it manually. Learn only from fresh direct phone evidence and reject expired, conflicting or missing identities. Preserve all consent, recipient, draft, pause, profile, claim and duplicate checks. Continue to skip an unidentifiable first-time recipient.
+
+Verify cached reuse across worker restart and phone-link reload, an initially empty chat gaining its first peer, different peers with the same name, conflicts, expiry, profile and tab isolation, and interruption before commitment. Test with simulated recipients and stop at the verified local build.
+
+### Separate Business contact verification preview (extension 0.11.1)
+
+Preserve the 0.11.0 default build and its backup. In a separate build only, allow the reviewed Web campaign to inspect the top Edit contact pencil on a matching Business profile with no displayed number. Require the actual international number, unchanged conversation and safe return before any draft. Keep all existing queue, consent, pause and send checks. Test with simulated contacts, including a mismatched number and a following eligible row. Stop at local verification.
+
+### Saved Business contact drawer compatibility (extension preview 0.11.2)
+
+Support the observed Contact info header Edit button, nested editor and separate country, phone and confirmation fields in the Business preview. Add an optional check of the first eligible reviewed Web row without drafting, claiming or sending. Preserve the standard 0.11.0 release, existing consent and recipient checks and explicit Start. Verify successful and declined matches, cancellation, duplicate protection and continuation with simulated recipients. Stop at the local build.

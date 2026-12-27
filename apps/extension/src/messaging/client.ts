@@ -2,6 +2,8 @@ import { ShellRequestSchema, ShellResponseSchema } from './contracts.js';
 import type { ErrorCode, ShellRequest, ShellState } from './contracts.js';
 
 const messages: Record<ErrorCode, string> = {
+  CAMPAIGN_ACTIVE:
+    'A campaign is using WhatsApp Web. Wait for it to finish or stop it before reconnecting.',
   WHATSAPP_UNAVAILABLE:
     'Open WhatsApp Web in this Chrome profile. Allow the extension on web.whatsapp.com, then click Reconnect WhatsApp.',
   UNAUTHORIZED: 'This action is available only from the extension.',

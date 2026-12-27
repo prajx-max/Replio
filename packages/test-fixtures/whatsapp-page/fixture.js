@@ -11,6 +11,74 @@ const remountTail = new URL(location.href).searchParams.has('remountTail');
 const rewriteComposer = new URL(location.href).searchParams.has(
   'rewriteComposer',
 );
+const dynamicSend = new URL(location.href).searchParams.has('dynamicSend');
+if (dynamicSend) {
+  const footer = document.querySelector('#main footer');
+  const control = document.getElementById('send');
+  const icon = document.createElement('span');
+  icon.setAttribute('aria-hidden', 'true');
+  control.replaceChildren(icon);
+  // Keep an older hidden control and a disabled control ahead of the one
+  // that can actually send. Clicking the first selector match is unsafe.
+  const hidden = document.createElement('button');
+  hidden.hidden = true;
+  hidden.setAttribute('aria-label', 'Send');
+  const disabled = document.createElement('button');
+  disabled.setAttribute('data-testid', 'compose-btn-send');
+  disabled.setAttribute('aria-disabled', 'true');
+  disabled.textContent = 'Unavailable';
+  footer.dataset.unexpectedClicks = '0';
+  const unexpected = () => {
+    footer.dataset.unexpectedClicks = String(
+      Number(footer.dataset.unexpectedClicks) + 1,
+    );
+  };
+  hidden.onclick = disabled.onclick = unexpected;
+  control.addEventListener('click', () => {
+    if (icon.dataset.icon === 'mic') unexpected();
+  });
+  // Model a controlled composer that flattens insertText but handles plain
+  // text pastes itself, including consecutive breaks for empty lines.
+  footer.addEventListener('input', (event) => {
+    const editor = event.target.closest('[contenteditable="true"]');
+    if (!editor || event.inputType !== 'insertText') return;
+    const text = editor.innerText;
+    if (/[\r\n]/.test(text)) editor.textContent = text.replace(/[\r\n]/g, '');
+  });
+  footer.addEventListener('paste', (event) => {
+    const editor = event.target.closest('[contenteditable="true"]');
+    const text = event.clipboardData?.getData('text/plain');
+    if (!editor || !text) return;
+    event.preventDefault();
+    const fragment = document.createDocumentFragment();
+    for (const [index, line] of text.split(/\r\n?|\n/).entries()) {
+      if (index) fragment.append(document.createElement('br'));
+      fragment.append(line);
+    }
+    editor.replaceChildren(fragment);
+    editor.dispatchEvent(
+      new globalThis.InputEvent('input', {
+        bubbles: true,
+        inputType: 'insertFromPaste',
+      }),
+    );
+  });
+  function updateControl() {
+    const populated = Boolean(
+      footer.querySelector('[contenteditable="true"]').innerText.trim(),
+    );
+    if (populated) control.before(hidden, disabled);
+    else {
+      hidden.remove();
+      disabled.remove();
+    }
+    control.setAttribute('aria-label', populated ? 'ಕಳುಹಿಸಿ' : 'Voice message');
+    icon.dataset.icon = populated ? 'wds-ic-send-filled' : 'mic';
+    icon.textContent = populated ? '➤' : '🎙';
+  }
+  footer.addEventListener('input', updateControl);
+  updateControl();
+}
 document.getElementById('hold-send').onchange = (event) => {
   document.getElementById('send').disabled = event.target.checked;
 };
@@ -113,7 +181,10 @@ document.getElementById('switch').onclick = () => {
     title.setAttribute('data-chat-id', `fixture-chat-${suffix.toLowerCase()}`);
   title.setAttribute('title', `Fixture customer ${suffix}`);
   title.textContent = `Fixture customer ${suffix}`;
-  document.querySelector('[contenteditable="true"]').textContent = '';
+  const editor = document.querySelector('[contenteditable="true"]');
+  editor.textContent = '';
+  if (dynamicSend)
+    editor.dispatchEvent(new globalThis.InputEvent('input', { bubbles: true }));
   list.replaceChildren();
   add('in', 'History in the second chat.');
 };

@@ -1,2 +1,2 @@
-/** Local generation-only backend; provider credentials never reach the extension. */
+/** Local AI and WhatsApp backend. Provider credentials never reach the extension. */
 export { createBackend } from './app.js';

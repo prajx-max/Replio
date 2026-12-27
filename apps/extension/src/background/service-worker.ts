@@ -7,13 +7,24 @@ import { AdapterRequestSchema } from '@assistant/contracts';
 import { LiveController } from './live-controller.js';
 import { reconnectWhatsApp } from './reconnect.js';
 import { BackgroundRuntime } from './background-runtime.js';
+import { campaignRouter } from './campaign-router.js';
+import { WebCampaigns } from './web-campaigns.js';
+import { browserWebTransport } from './web-transport.js';
+import { fixtureBuild } from '../messaging/build.js';
 
 const repository = new SettingsRepository(chrome.storage.local);
+const web = new WebCampaigns(
+  repository,
+  chrome.storage.local,
+  chrome.runtime.id,
+  browserWebTransport,
+  chrome.storage.session,
+);
 const background = new BackgroundRuntime(
   repository,
   chrome.storage.session,
   chrome,
-  import.meta.env.MODE === 'fixture' ? 'http://127.0.0.1:4174' : undefined,
+  fixtureBuild ? 'http://127.0.0.1:4174' : undefined,
 );
 async function isActive(tabId: number) {
   const [active] = await chrome.tabs.query({
@@ -31,12 +42,13 @@ function reconcileBackground() {
   void background.reconcile().finally(notifyStateChanged);
 }
 const live = new LiveController(repository, chrome.storage.local, {
+  session: chrome.storage.session,
   isActive,
   isBackground: (tabId) => background.isBackground(tabId),
   reconnect: () =>
     reconnectWhatsApp(
       chrome,
-      import.meta.env.MODE === 'fixture' ? 'http://127.0.0.1:4174' : undefined,
+      fixtureBuild ? 'http://127.0.0.1:4174' : undefined,
     ),
   send: async (tabId, message) => {
     if (
@@ -67,6 +79,7 @@ const live = new LiveController(repository, chrome.storage.local, {
           return { state: 'BLOCKED', reason: 'CONTEXT_CHANGED' };
       }
     }
+    if (web.owns(tabId)) return { state: 'BLOCKED', reason: 'CONTEXT_CHANGED' };
     return chrome.tabs.sendMessage(tabId, message);
   },
   notify: notifyStateChanged,
@@ -77,9 +90,41 @@ const route = createMessageRouter(
   chrome.runtime.id,
   live,
   (settings) => background.inspect(settings),
+  () => web.tabOwnerProfile,
 );
 
+const campaigns = campaignRouter(
+  repository,
+  chrome.storage.local,
+  chrome.storage.session,
+  chrome.runtime.id,
+);
+let cloudBusy = 0;
 chrome.runtime.onMessage.addListener((input: unknown, sender, respond) => {
+  if (
+    input &&
+    typeof input === 'object' &&
+    'type' in input &&
+    (input.type === 'CAMPAIGN' || input.type === 'WEB_CAMPAIGN')
+  ) {
+    const viaWeb = input.type === 'WEB_CAMPAIGN';
+    if (viaWeb ? cloudBusy > 0 : web.running) {
+      respond({ kind: 'ERROR', code: 'BUSY' });
+      return false;
+    }
+    if (!viaWeb) cloudBusy++;
+    const previousOwner = web.tabOwnerProfile;
+    const operation = viaWeb
+      ? web.handle(input, sender)
+      : campaigns(input, sender);
+    void operation
+      .finally(() => {
+        if (!viaWeb) cloudBusy--;
+        else if (previousOwner !== web.tabOwnerProfile) notifyStateChanged();
+      })
+      .then(respond, () => respond({ kind: 'ERROR', code: 'STORAGE' }));
+    return true;
+  }
   const adapterRequest = AdapterRequestSchema.safeParse(input);
   if (adapterRequest.success) {
     let trusted = false;
@@ -90,8 +135,7 @@ chrome.runtime.onMessage.addListener((input: unknown, sender, respond) => {
         sender.frameId === 0 &&
         sender.tab?.id !== undefined &&
         (url.origin === 'https://web.whatsapp.com' ||
-          (import.meta.env.MODE === 'fixture' &&
-            url.origin === 'http://127.0.0.1:4174'));
+          (fixtureBuild && url.origin === 'http://127.0.0.1:4174'));
     } catch {
       /* Invalid sender URL is untrusted. */
     }
@@ -100,6 +144,27 @@ chrome.runtime.onMessage.addListener((input: unknown, sender, respond) => {
       return false;
     }
     const tabId = sender.tab.id;
+    if (web.owns(tabId)) {
+      if (adapterRequest.data.type === 'ADAPTER_BOOTSTRAP') {
+        live.forget(tabId);
+        void live.bootstrap().then(
+          (config) =>
+            respond({
+              ...config,
+              enabled: false,
+              autoSendEnabled: false,
+              autoOpenUnread: false,
+              includeExistingUnread: false,
+              backgroundReplies: false,
+              campaignOnly: true,
+            }),
+          () => respond({ ok: false }),
+        );
+        return true;
+      }
+      respond({ ok: false });
+      return false;
+    }
     void live.handle(adapterRequest.data, tabId).then(
       (result) => {
         if (sender.tab?.active) live.selectTab(tabId);
@@ -115,6 +180,7 @@ chrome.runtime.onMessage.addListener((input: unknown, sender, respond) => {
   return true;
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
+  web.cancel(tabId);
   live.forget(tabId);
   reconcileBackground();
 });
@@ -126,11 +192,15 @@ chrome.tabs.onUpdated.addListener(() => {
   reconcileBackground();
 });
 chrome.tabs.onReplaced.addListener((_added, removed) => {
+  web.cancel(removed);
   live.forget(removed);
   reconcileBackground();
 });
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && SETTINGS_KEY in changes) reconcileBackground();
+  if (area === 'local' && SETTINGS_KEY in changes) {
+    web.cancel();
+    reconcileBackground();
+  }
 });
 chrome.permissions.onAdded.addListener(() => {
   reconcileBackground();
@@ -146,7 +216,7 @@ void chrome.storage.local
 // baseline the very incoming message that woke this worker.
 void reconnectWhatsApp(
   chrome,
-  import.meta.env.MODE === 'fixture' ? 'http://127.0.0.1:4174' : undefined,
+  fixtureBuild ? 'http://127.0.0.1:4174' : undefined,
   'RESUME',
 ).catch(() => undefined);
 chrome.runtime.onInstalled.addListener(() => {

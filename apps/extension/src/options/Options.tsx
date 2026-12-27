@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { BusinessProfileSchema, LanguageSchema } from '@assistant/contracts';
+import {
+  AssistantPreferencesSchema,
+  BusinessProfileSchema,
+  LanguageSchema,
+} from '@assistant/contracts';
 import type { BusinessProfile } from '@assistant/contracts';
 import type { AssistantClient } from '../messaging/client.js';
-import type { ProfileEdit } from '../messaging/contracts.js';
+import type { ProfileEdit, ShellState } from '../messaging/contracts.js';
 import { ProfileEditSchema } from '../messaging/contracts.js';
 import { useAssistant } from '../ui/use-assistant.js';
 import { AiConnection } from './AiConnection.js';
 import { AdapterDiagnostics } from './AdapterDiagnostics.js';
 import { AdminFollowups } from './HandoffInbox.js';
+import { AssistantSettings } from './AssistantSettings.js';
 import {
   Brand,
   Card,
@@ -19,6 +24,8 @@ import {
 
 interface ProfileFormProps {
   profile: BusinessProfile;
+  usage: ShellState['usage'];
+  candidate: ShellState['candidate'];
   revision: number;
   busy: boolean;
   save: (edit: ProfileEdit) => Promise<boolean>;
@@ -50,13 +57,25 @@ const fieldsFrom = (
   followupCommitmentConfirmed: profile.followupCommitmentConfirmed,
   storeRawMessages: profile.privacy.storeRawMessages,
   logRetentionDays: profile.privacy.logRetentionDays,
+  assistant: profile.assistant,
 });
-function ProfileForm({ profile, revision, busy, save }: ProfileFormProps) {
-  const [fields, setFields] = useState(() => fieldsFrom(profile, revision));
-  const [dirty, setDirty] = useState(false);
-  const editing = useRef(false);
+const defaults = AssistantPreferencesSchema.parse({});
+function ProfileForm({
+  profile,
+  revision,
+  busy,
+  save,
+  usage,
+  candidate,
+}: ProfileFormProps) {
+  // Render the worker's saved approval dates and stale flags immediately.
+  // Hold a separate revision-bound draft only while the operator is editing.
+  const [draft, setDraft] = useState<ProfileEdit | null>(null);
+  const dirty = draft !== null;
+  const fields = draft ?? fieldsFrom(profile, revision);
   const [validation, setValidation] = useState('');
   const [saved, setSaved] = useState(false);
+  const assistant = fields.assistant ?? defaults;
   const [powerPending, setPowerPending] = useState(false);
   const [powerNotice, setPowerNotice] = useState('');
   const powerRequest = useRef(0);
@@ -90,18 +109,12 @@ function ProfileForm({ profile, revision, busy, save }: ProfileFormProps) {
       current = false;
     };
   }, [fields.keepAwake]);
-  useEffect(() => {
-    // A first input can precede the previous render's passive effect. Check
-    // synchronous edit ownership rather than that effect's stale dirty value.
-    if (!editing.current) setFields(fieldsFrom(profile, revision));
-  }, [profile, revision, dirty]);
   function update(change: Partial<ProfileEdit>) {
     powerRequest.current++;
     setPowerPending(false);
     setPowerNotice('');
-    editing.current = true;
-    setFields((current) => ({ ...current, ...change }));
-    setDirty(true);
+    setValidation('');
+    setDraft((current) => ({ ...(current ?? fields), ...change }));
     setSaved(false);
   }
   function requestKeepAwake(checked: boolean) {
@@ -144,14 +157,24 @@ function ProfileForm({ profile, revision, busy, save }: ProfileFormProps) {
     const parsed = ProfileEditSchema.safeParse(fields);
     if (!parsed.success) {
       setValidation(
-        parsed.error.issues.map((issue) => issue.message).join('. '),
+        parsed.error.issues
+          .map(({ path, message }) => {
+            const [field, group, index] = path;
+            if (
+              field !== 'assistant' ||
+              typeof index !== 'number' ||
+              message.startsWith('Answer ')
+            )
+              return message;
+            return `${group === 'answers' ? 'Answer' : 'Menu choice'} ${index + 1} · ${message}`;
+          })
+          .join(' '),
       );
       return;
     }
     setValidation('');
     if (await save(parsed.data)) {
-      editing.current = false;
-      setDirty(false);
+      setDraft((current) => (current === fields ? null : current));
       setSaved(true);
     }
   }
@@ -322,9 +345,9 @@ function ProfileForm({ profile, revision, busy, save }: ProfileFormProps) {
               <span>
                 Allow automatic sending without review
                 <span className="small muted">
-                  New incoming text and business information go to your selected
-                  AI provider. Keep WhatsApp open. Missing facts receive a
-                  standard fallback reply. Pause any chat from the workspace.
+                  Replio can send new incoming text and business information to
+                  your selected AI provider when it needs an answer. Keep
+                  WhatsApp open. Pause any chat from the workspace.
                 </span>
               </span>
             </label>
@@ -513,6 +536,28 @@ function ProfileForm({ profile, revision, busy, save }: ProfileFormProps) {
           </span>
         </label>
       </section>
+      <AssistantSettings
+        profile={{
+          ...profile,
+          businessInformation: fields.businessInformation,
+        }}
+        prefs={assistant}
+        update={(change) => update({ assistant: { ...assistant, ...change } })}
+        usage={usage}
+        savedExpiryDays={profile.assistant?.expiryDays}
+        candidate={
+          profile.privacy.storeRawMessages && fields.storeRawMessages
+            ? candidate
+            : undefined
+        }
+        factsChanged={
+          fields.name !== profile.name ||
+          fields.defaultLanguage !== profile.defaultLanguage ||
+          fields.workingHours !== profile.workingHours.description ||
+          fields.replyInstructions !== profile.replyInstructions ||
+          fields.businessInformation !== profile.businessInformation
+        }
+      />
       <section
         id="followup-reply"
         className="card form-card"
@@ -591,7 +636,9 @@ function ProfileForm({ profile, revision, busy, save }: ProfileFormProps) {
             <span className="small muted">
               Off by default. Follow-ups still save the chat label, reason and
               status. Turn this on to keep the full question for your admin.
-              Turning it off removes previously saved questions.
+              This also lets you review an eligible AI reply for the semantic
+              cache. Turning it off removes saved follow-up questions. Public
+              answers you approve stay in the cache until you delete them.
             </span>
           </span>
         </label>
@@ -617,28 +664,30 @@ function ProfileForm({ profile, revision, busy, save }: ProfileFormProps) {
           </span>
         </label>
       </section>
-      <ErrorNotice message={validation} />
-      {dirty && revision !== fields.expectedRevision && (
-        <div className="error-notice" role="alert">
-          Settings changed elsewhere. Your edits are kept here. Reload this page
-          to review the latest version before saving.
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => window.location.reload()}
-          >
-            Reload page
-          </button>
+      <div className={`save-bar${dirty ? ' save-pending' : ''}`}>
+        <div>
+          <ErrorNotice message={validation} />
+          {dirty && revision !== fields.expectedRevision && (
+            <div className="error-notice" role="alert">
+              Settings changed elsewhere. Your edits are kept here. Reload this
+              page to review the latest version before saving.
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => window.location.reload()}
+              >
+                Reload page
+              </button>
+            </div>
+          )}
+          <span className="small muted" role="status">
+            {saved && !dirty
+              ? 'Settings saved'
+              : dirty
+                ? 'You have unsaved changes'
+                : 'All changes saved'}
+          </span>
         </div>
-      )}
-      <div className="save-bar">
-        <span className="small muted" role="status">
-          {saved
-            ? 'Settings saved'
-            : dirty
-              ? 'You have unsaved changes'
-              : 'All changes saved'}
-        </span>
         <button
           type="submit"
           className="button primary"
@@ -675,13 +724,19 @@ export function Options({ client }: { client?: AssistantClient }) {
             </div>
           </div>
           <nav aria-label="Settings sections">
-            <a href="#business" className="nav-active">
-              Business profile <span aria-hidden="true">↗</span>
+            <a href="#business">Business profile</a>
+            <a href="options.html?campaigns" target="_blank" rel="noreferrer">
+              Campaigns ↗
             </a>
             <a href="#preferences">Reply preferences</a>
+            <a href="#memory">Conversation memory</a>
+            <a href="#menu">Intelligent menu</a>
+            <a href="#cache">Semantic cache</a>
+            <a href="#usage">AI usage &amp; savings</a>
             <a href="#followup-reply">Follow-up reply</a>
             <a href="#follow-ups">Admin follow-ups</a>
             <a href="#privacy">Privacy & storage</a>
+            <a href="#ai-connection">AI connection</a>
             <a href="#connections">Connections</a>
           </nav>
           <div className="sidebar-note">
@@ -727,6 +782,8 @@ export function Options({ client }: { client?: AssistantClient }) {
           <ProfileForm
             key={profile.id}
             profile={profile}
+            usage={state.usage}
+            candidate={state.candidate}
             revision={state.settings.revision}
             busy={busy}
             save={(edit) => act({ version: 1, type: 'SAVE_PROFILE', edit })}
@@ -769,13 +826,11 @@ export function Options({ client }: { client?: AssistantClient }) {
                 </div>
               </div>
               <p className="small muted">
-                Settings, follow-up records and hashed duplicate identifiers are
-                saved locally. Customer questions are saved only when you enable
-                that option above; other live messages and replies stay in
-                worker memory. New incoming text is sent to your selected
-                provider only after you connect a backend and enable AI
-                suggestions or Auto-reply, or explicitly generate a reply.
-                Provider data policies still apply.
+                This browser stores settings, approved answers, usage counts,
+                follow-ups and hashed duplicate identifiers. You control
+                question storage in Privacy &amp; storage. AI requests may
+                include recent messages from the same chat when conversation
+                memory is on. Provider data policies still apply.
               </p>
             </Card>
           </section>
@@ -808,12 +863,16 @@ export function Options({ client }: { client?: AssistantClient }) {
                   </p>
                 </div>
                 <span className="pill pill-muted">
-                  {state.adapterStatus === 'READY' ? 'Ready' : 'Waiting'}
+                  {state.adapterStatus === 'CAMPAIGN'
+                    ? 'Campaign active'
+                    : state.adapterStatus === 'READY'
+                      ? 'Ready'
+                      : 'Waiting'}
                 </span>
               </div>
               <p className="small muted">
-                Google Sheets setup arrives in Milestone 4. Multiple business
-                profiles arrive in Milestone 7.
+                For campaigns, download a CSV or Excel copy from Google Sheets.
+                Live sheet sync and multiple business profiles are planned.
               </p>
             </Card>
           </section>

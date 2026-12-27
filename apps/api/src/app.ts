@@ -13,17 +13,25 @@ import {
 } from '@assistant/contracts';
 import {
   buildReplyPrompt,
+  isSafeConversationText,
   validateGroundedReply,
   permitsDraftNow,
 } from '@assistant/core';
 import { ConfigurationStore, sameSecret } from './services/configuration.js';
 import { HttpLlmProvider, ServiceFailure } from './providers/llm/provider.js';
 import type { LlmProvider } from './providers/llm/provider.js';
+import { CampaignCredentials } from './services/campaign-credentials.js';
+import { CampaignService } from './services/campaigns.js';
+import { MetaWhatsApp, type WhatsAppTransport } from './providers/whatsapp.js';
 
 export interface BackendOptions {
   port?: number;
   provider?: LlmProvider;
   connectionFile?: string;
+  campaignFile?: string;
+  campaignDatabase?: string;
+  campaignRetentionDays?: number;
+  whatsapp?: WhatsAppTransport;
 }
 const errorStatus = (code: string) =>
   code === 'UNAUTHORIZED'
@@ -33,8 +41,11 @@ const errorStatus = (code: string) =>
       : code === 'INVALID_REQUEST'
         ? 400
         : 502;
-async function body(request: IncomingMessage): Promise<unknown> {
-  if (Number(request.headers['content-length'] ?? 0) > 131072)
+async function body(
+  request: IncomingMessage,
+  limit = 131072,
+): Promise<unknown> {
+  if (Number(request.headers['content-length'] ?? 0) > limit)
     throw new ServiceFailure('INVALID_REQUEST');
   if (!request.headers['content-type']?.startsWith('application/json'))
     throw new ServiceFailure('INVALID_REQUEST');
@@ -45,7 +56,7 @@ async function body(request: IncomingMessage): Promise<unknown> {
       ? chunk
       : Buffer.from(String(chunk));
     size += buffer.length;
-    if (size > 131072) throw new ServiceFailure('INVALID_REQUEST');
+    if (size > limit) throw new ServiceFailure('INVALID_REQUEST');
     chunks.push(buffer);
   }
   try {
@@ -63,6 +74,13 @@ function json(response: ServerResponse, status: number, value: unknown) {
 
 export function createBackend(options: BackendOptions = {}) {
   const store = new ConfigurationStore(options.connectionFile);
+  const campaignCredentials = new CampaignCredentials(options.campaignFile);
+  const campaigns = new CampaignService(
+    campaignCredentials,
+    options.whatsapp ?? new MetaWhatsApp(),
+    options.campaignDatabase,
+    options.campaignRetentionDays,
+  );
   const provider = options.provider ?? new HttpLlmProvider();
   const sessions = new Map<string, { csrf: string; expires: number }>();
   const rates = new Map<string, { count: number; expires: number }>();
@@ -109,9 +127,15 @@ export function createBackend(options: BackendOptions = {}) {
       }
       limited('local', 180);
       const url = new URL(request.url ?? '/', origin);
-      const cookie = request.headers.cookie?.match(
-        /(?:^|;\s*)assistant_setup=([a-zA-Z0-9_-]+)/,
-      )?.[1];
+      // Opening one setup form must not replace the other form's session.
+      const campaignSetup = url.pathname.startsWith('/setup/campaigns');
+      const cookieName = campaignSetup
+        ? 'assistant_campaign_setup'
+        : 'assistant_setup';
+      const cookie = request.headers.cookie
+        ?.split(';')
+        .map((part) => part.trim())
+        .find((part) => part.startsWith(cookieName + '='));
       const session = cookie ? sessions.get(cookie) : undefined;
       const setupAuthorized = Boolean(
         session &&
@@ -121,29 +145,40 @@ export function createBackend(options: BackendOptions = {}) {
       );
       if (
         request.method === 'GET' &&
-        (url.pathname === '/' || url.pathname === '/setup')
+        (url.pathname === '/' ||
+          url.pathname === '/setup' ||
+          url.pathname === '/setup/campaigns')
       ) {
         for (const [key, saved] of sessions)
           if (saved.expires < Date.now()) sessions.delete(key);
         if (sessions.size > 100) throw new ServiceFailure('RATE_LIMITED');
-        const key = randomBytes(32).toString('base64url');
+        const key = cookieName + '=' + randomBytes(32).toString('base64url');
         sessions.set(key, {
           csrf: randomBytes(32).toString('base64url'),
           expires: Date.now() + 3600000,
         });
         response.setHeader(
           'Set-Cookie',
-          `assistant_setup=${key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600`,
+          `${key}; HttpOnly; SameSite=Strict; Path=${campaignSetup ? '/setup/campaigns' : '/'}; Max-Age=3600`,
         );
         response.setHeader('Content-Type', 'text/html; charset=utf-8');
         response.end(
-          await readFile(new URL('../public/setup.html', import.meta.url)),
+          await readFile(
+            new URL(
+              url.pathname === '/setup/campaigns'
+                ? '../public/campaigns.html'
+                : '../public/setup.html',
+              import.meta.url,
+            ),
+          ),
         );
         return;
       }
       if (
         request.method === 'GET' &&
-        ['/setup.js', '/setup.css'].includes(url.pathname)
+        ['/setup.js', '/setup.css', '/campaigns.js', '/campaigns.css'].includes(
+          url.pathname,
+        )
       ) {
         response.setHeader(
           'Content-Type',
@@ -157,10 +192,14 @@ export function createBackend(options: BackendOptions = {}) {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/health') {
-        json(response, 200, { status: 'ok', version: '0.6.0' });
+        json(response, 200, { status: 'ok', version: '0.10.0' });
         return;
       }
-      if (request.method === 'GET' && url.pathname === '/setup/state') {
+      if (
+        request.method === 'GET' &&
+        (url.pathname === '/setup/state' ||
+          url.pathname === '/setup/campaigns/state')
+      ) {
         if (
           !session ||
           session.expires < Date.now() ||
@@ -170,7 +209,10 @@ export function createBackend(options: BackendOptions = {}) {
           throw new ServiceFailure('UNAUTHORIZED');
         const profileId = IdSchema.parse(url.searchParams.get('profileId'));
         json(response, 200, {
-          ...store.describe(profileId),
+          ...(url.pathname === '/setup/campaigns/state'
+            ? campaignCredentials
+            : store
+          ).describe(profileId),
           csrf: session.csrf,
         });
         return;
@@ -178,6 +220,14 @@ export function createBackend(options: BackendOptions = {}) {
       if (request.method === 'POST' && url.pathname.startsWith('/setup/')) {
         if (!setupAuthorized) throw new ServiceFailure('UNAUTHORIZED');
         limited('configuration', 20);
+        if (url.pathname === '/setup/campaigns/configure') {
+          json(
+            response,
+            200,
+            campaignCredentials.configure(await body(request)),
+          );
+          return;
+        }
         if (url.pathname === '/setup/configure') {
           const configured = store.configure(
             ProviderConfigurationSchema.parse(await body(request)),
@@ -188,6 +238,11 @@ export function createBackend(options: BackendOptions = {}) {
         const input = z
           .strictObject({ profileId: IdSchema })
           .parse(await body(request));
+        if (url.pathname === '/setup/campaigns/clear') {
+          campaignCredentials.clear(input.profileId);
+          json(response, 200, { ok: true });
+          return;
+        }
         if (url.pathname === '/setup/clear') {
           store.clear(input.profileId);
           json(response, 200, { ok: true });
@@ -207,6 +262,17 @@ export function createBackend(options: BackendOptions = {}) {
           json(response, 200, { ok: true });
           return;
         }
+      }
+      if (request.method === 'POST' && url.pathname === '/api/campaigns') {
+        const token = String(request.headers['x-assistant-token'] ?? '');
+        if (!campaignCredentials.authorize(token)) {
+          json(response, 403, { kind: 'ERROR', code: 'PAIRING' });
+          return;
+        }
+        const data = await body(request, 8 * 1024 * 1024);
+        const result = await campaigns.execute(token, data);
+        json(response, result.kind === 'ERROR' ? 400 : 200, result);
+        return;
       }
       const config = store.authorize(
         String(request.headers['x-assistant-token'] ?? ''),
@@ -241,8 +307,21 @@ export function createBackend(options: BackendOptions = {}) {
           throw new ServiceFailure('PROFILE_MISSING');
         if (!permitsDraftNow(profile))
           throw new ServiceFailure('PROFILE_MISSING');
-        const prompt = buildReplyPrompt(profile, input.text);
         const credentials = store.generation(config);
+        // Recheck prior turns at the provider boundary, including requests
+        // from older workers that might have used a different privacy filter.
+        if (
+          input.text.includes(credentials.apiKey) ||
+          input.history?.some(
+            ({ question, answer }) =>
+              question.includes(credentials.apiKey) ||
+              answer.includes(credentials.apiKey) ||
+              !isSafeConversationText(question) ||
+              !isSafeConversationText(answer),
+          )
+        )
+          throw new ServiceFailure('INVALID_REQUEST');
+        const prompt = buildReplyPrompt(profile, input.text, input.history);
         const output = await provider.generate({
           ...credentials,
           ...prompt,
@@ -307,6 +386,8 @@ export function createBackend(options: BackendOptions = {}) {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       store.close();
+      campaignCredentials.close();
+      campaigns.close();
       sessions.clear();
     },
   };

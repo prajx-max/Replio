@@ -3,13 +3,23 @@ import type { SelectorPack, AdapterStatus } from '@assistant/contracts';
 import { select } from './selector-registry.js';
 import { messageNodes } from './reader.js';
 import { messageDirection } from './direction.js';
+import { resolveSendControl } from './send-control.js';
 
 export function diagnostics(
   document: Document,
   pack: SelectorPack,
+  control = resolveSendControl(
+    select(document, pack.composer).element,
+    pack.sendButton,
+  ),
 ): AdapterStatus['matches'] {
   const result = Object.fromEntries(
-    selectorNames.map((name) => [name, select(document, pack[name]).index]),
+    selectorNames.map((name) => [
+      name,
+      name === 'sendButton'
+        ? control.index
+        : select(document, pack[name]).index,
+    ]),
   ) as AdapterStatus['matches'];
   const list = select(document, pack.messageList).element;
   if (list && pack.themeDirection) {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AssistantPreferencesSchema } from './assistant.js';
 
 export const IdSchema = z.string().trim().min(1).max(128);
 export const ChatKeySchema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -81,6 +82,7 @@ export const BusinessProfileSchema = z
     tone: z.enum(['friendly', 'professional', 'formal', 'casual']),
     replyInstructions: z.string().max(8000).default(''),
     businessInformation: z.string().max(16000).default(''),
+    assistant: AssistantPreferencesSchema.optional(),
     followupReply: z.string().trim().max(1000).default(''),
     followupCommitmentConfirmed: z.boolean().default(false),
     replyMode: ReplyModeSchema.default('DRAFT_ONLY'),

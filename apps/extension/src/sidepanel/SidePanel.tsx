@@ -55,6 +55,14 @@ export function SidePanel({ client }: { client?: AssistantClient }) {
         <p className="muted">{profile?.name}</p>
       </div>
       <ErrorNotice message={error || navigationError} />
+      <a
+        className="text-button"
+        href="options.html?campaigns"
+        target="_blank"
+        rel="noreferrer"
+      >
+        Campaigns ↗
+      </a>
       <LiveWorkspace state={state} busy={busy} act={act} />
       <section
         className="card handoff-shortcut"

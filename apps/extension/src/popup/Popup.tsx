@@ -86,7 +86,11 @@ export function Popup({ client }: { client?: AssistantClient }) {
         <div>
           <span>WhatsApp</span>
           <strong className="muted">
-            {state.adapterStatus === 'READY' ? 'Chat ready' : 'Adapter pending'}
+            {state.adapterStatus === 'CAMPAIGN'
+              ? 'Campaign active'
+              : state.adapterStatus === 'READY'
+                ? 'Chat ready'
+                : 'Adapter pending'}
           </strong>
         </div>
         <div>

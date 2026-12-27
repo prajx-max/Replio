@@ -28,7 +28,6 @@ const SavedConnectionSchema = ProviderOptionsSchema.safeExtend({
 });
 const SavedConnectionsSchema = z.array(SavedConnectionSchema).max(32);
 export type SavedConnection = z.infer<typeof SavedConnectionSchema>;
-const variable = 'ASSISTANT_SAVED_CONNECTIONS_V1';
 const maximumBytes = 65536;
 
 function validate(input: unknown): SavedConnection[] {
@@ -41,27 +40,47 @@ function validate(input: unknown): SavedConnection[] {
   return saved;
 }
 
-/** Backend-only environment file. Encoding is transport escaping, not encryption. */
+interface CredentialFormat<T> {
+  name: '.env.connections' | '.env.whatsapp';
+  variable: string;
+  validate: (input: unknown) => T[];
+}
+const modelFormat: CredentialFormat<SavedConnection> = {
+  name: '.env.connections',
+  variable: 'ASSISTANT_SAVED_CONNECTIONS_V1',
+  validate,
+};
 export function readConnections(path: string): SavedConnection[] {
+  return readCredentials(path, modelFormat);
+}
+export function writeConnections(path: string, input: SavedConnection[]) {
+  writeCredentials(path, modelFormat, input);
+}
+
+/** Backend-only environment file. Encoding is transport escaping, not encryption. */
+export function readCredentials<T>(
+  path: string,
+  format: CredentialFormat<T>,
+): T[] {
   try {
     if (!existsSync(path)) return [];
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maximumBytes)
       throw new Error('Invalid connection file');
     const environment = parseEnv(readFileSync(path, 'utf8'));
-    const encoded = environment[variable];
+    const encoded = environment[format.variable];
     if (
       Object.keys(environment).length !== 1 ||
       !encoded ||
       !/^[a-zA-Z0-9_-]+$/.test(encoded)
     )
       throw new Error('Invalid connection environment');
-    return validate(
+    return format.validate(
       JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as unknown,
     );
   } catch {
     throw new Error(
-      'Saved backend connection could not be loaded. Restore or remove .env.connections, then configure again.',
+      `Saved backend connection could not be loaded. Restore or remove ${format.name}, then configure again.`,
     );
   }
 }
@@ -87,14 +106,18 @@ function restrictWindowsFile(path: string) {
   );
 }
 
-export function writeConnections(path: string, input: SavedConnection[]) {
+export function writeCredentials<T>(
+  path: string,
+  format: CredentialFormat<T>,
+  input: T[],
+) {
   const temporary = `${path}.${randomBytes(12).toString('hex')}.tmp`;
   let descriptor: number | undefined;
   try {
-    const saved = validate(input);
+    const saved = format.validate(input);
     // Refuse symlinks, invalid/oversized files and accidental unrelated content.
-    if (existsSync(path)) readConnections(path);
-    const contents = `# Backend-only credentials. Do not share or commit.\n${variable}=${Buffer.from(JSON.stringify(saved)).toString('base64url')}\n`;
+    if (existsSync(path)) readCredentials(path, format);
+    const contents = `# Backend-only credentials. Do not share or commit.\n${format.variable}=${Buffer.from(JSON.stringify(saved)).toString('base64url')}\n`;
     if (Buffer.byteLength(contents) > maximumBytes)
       throw new Error('Connection file full');
     descriptor = openSync(temporary, 'wx', 0o600);

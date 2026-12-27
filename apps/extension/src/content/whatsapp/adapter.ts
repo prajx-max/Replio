@@ -20,6 +20,8 @@ import {
 } from './chat-metadata.js';
 import { select } from './selector-registry.js';
 import { diagnostics } from './diagnostics.js';
+import { inspectContactInfo } from './campaign-contact.js';
+import { resolveSendControl } from './send-control.js';
 import { incomingText, messageNodes, messageDomId } from './reader.js';
 import { Deduplicator } from './deduplicator.js';
 import { insertDraft, ComposerInsertion, composerText } from './composer.js';
@@ -99,6 +101,9 @@ export class WhatsAppAdapter {
         'role',
         'contenteditable',
         'data-testid',
+        'data-icon',
+        'disabled',
+        'aria-disabled',
         'class',
         'style',
         'hidden',
@@ -539,8 +544,17 @@ export class WhatsAppAdapter {
     }
   }
   private async report(force = false): Promise<boolean> {
-    const matches = diagnostics(this.document, this.config.selectors);
+    const pack = this.config.selectors;
+    const control = resolveSendControl(
+      select(this.document, pack.composer).element,
+      pack.sendButton,
+    );
+    const matches = diagnostics(this.document, pack, control);
     const status: AdapterStatus = {
+      sendControl: control.state,
+      ...(this.context && this.config.enabled
+        ? { contactInfo: inspectContactInfo(this.document, this.title) }
+        : {}),
       observation: { ...this.observation },
       ready: Boolean(
         this.context && matches.composer >= 0 && Date.now() >= this.armAfter,
@@ -670,6 +684,7 @@ export class WhatsAppAdapter {
       reason:
         | 'CONTEXT_CHANGED'
         | 'COMPOSER_BUSY'
+        | 'DRAFT_MISMATCH'
         | 'SEND_UNAVAILABLE'
         | 'AUTHORIZATION_REVOKED',
     ): AutoSendResult => ({ state: 'BLOCKED', reason });
@@ -697,8 +712,12 @@ export class WhatsAppAdapter {
     let clicked = false;
     try {
       if (!insertion.insert()) return blocked('COMPOSER_BUSY');
-      const deadline = Date.now() + 1500;
-      let button: HTMLElement | null = null;
+      const deadline =
+        Date.now() + (this.config.selectors.sendButtonWaitMs ?? 1500);
+      const findButton = () =>
+        resolveSendControl(insertion.element, this.config.selectors.sendButton)
+          .button;
+      let ready = false;
       while (Date.now() < deadline) {
         if (!permitted()) return blocked('CONTEXT_CHANGED');
         if (insertion.interrupted) return blocked('COMPOSER_BUSY');
@@ -706,21 +725,18 @@ export class WhatsAppAdapter {
           await this.waitForComposerChange();
           continue;
         }
-        button =
-          select(
-            this.document,
-            this.config.selectors.sendButton,
-          ).element?.closest<HTMLElement>('button, [role="button"]') ?? null;
-        if (
-          button &&
-          insertion.element?.closest('footer')?.contains(button) &&
-          !button.matches(':disabled, [aria-disabled="true"]')
-        )
+        if (findButton()) {
+          ready = true;
           break;
-        button = null;
+        }
         await this.waitForComposerChange();
       }
-      if (!button) return blocked('SEND_UNAVAILABLE');
+      if (!ready) {
+        if (insertion.interrupted) return blocked('COMPOSER_BUSY');
+        return blocked(
+          insertion.matches() ? 'SEND_UNAVAILABLE' : 'DRAFT_MISMATCH',
+        );
+      }
       const replyHash = await hash(command.text);
       const authorization = z.strictObject({ ok: z.boolean() }).safeParse(
         await this.emit({
@@ -736,18 +752,12 @@ export class WhatsAppAdapter {
         return blocked('AUTHORIZATION_REVOKED');
       // No asynchronous gap between final identity/composer checks and the click.
       if (!permitted()) return blocked('CONTEXT_CHANGED');
-      if (!insertion.matches()) return blocked('COMPOSER_BUSY');
-      const currentButton = select(
-        this.document,
-        this.config.selectors.sendButton,
-      ).element?.closest<HTMLElement>('button, [role="button"]');
-      if (
-        currentButton !== button ||
-        !button.isConnected ||
-        !insertion.element?.closest('footer')?.contains(button) ||
-        button.matches(':disabled, [aria-disabled="true"]')
-      )
-        return blocked('SEND_UNAVAILABLE');
+      if (insertion.interrupted) return blocked('COMPOSER_BUSY');
+      if (!insertion.matches()) return blocked('DRAFT_MISMATCH');
+      // The host can remount Send while the worker checks the grant. Resolve
+      // it again in the original footer after verifying our exact draft.
+      const button = findButton();
+      if (!button) return blocked('SEND_UNAVAILABLE');
       this.attempted.add(command.sourceEventKey);
       if (this.attempted.size > 512)
         this.attempted.delete(this.attempted.values().next().value ?? '');

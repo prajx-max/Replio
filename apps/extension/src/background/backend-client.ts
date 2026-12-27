@@ -4,11 +4,11 @@ import {
   ServiceErrorSchema,
 } from '@assistant/contracts';
 import type { BusinessProfile, SuggestionRequest } from '@assistant/contracts';
+import { fixtureBuild } from '../messaging/build.js';
 
-export const BACKEND_ORIGIN =
-  import.meta.env.MODE === 'fixture'
-    ? 'http://127.0.0.1:4175'
-    : 'http://127.0.0.1:3000';
+export const BACKEND_ORIGIN = fixtureBuild
+  ? 'http://127.0.0.1:4175'
+  : 'http://127.0.0.1:3000';
 export class BackendFailure extends Error {}
 export class BackendClient {
   constructor(
@@ -70,6 +70,7 @@ export class BackendClient {
       keepAwake,
       followupReply,
       followupCommitmentConfirmed,
+      assistant,
       ...generationProfile
     } = profile;
     void webAutoSendOptIn;
@@ -79,6 +80,7 @@ export class BackendClient {
     void keepAwake;
     void followupReply;
     void followupCommitmentConfirmed;
+    void assistant;
     await this.call('/api/profiles', token, {
       profile: {
         ...generationProfile,

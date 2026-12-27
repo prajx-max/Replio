@@ -102,8 +102,9 @@ export function AiConnection({
         <span>
           Suggest replies to new incoming messages
           <span className="small muted">
-            Sends the new message and your business information to the selected
-            AI provider. Existing chat history is ignored.
+            AI requests include the new message, your business information and
+            recent exchanges when memory is enabled. Local replies skip the AI
+            request.
           </span>
         </span>
       </label>

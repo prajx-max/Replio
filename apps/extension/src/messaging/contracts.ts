@@ -1,7 +1,18 @@
 import { z } from 'zod';
-import { isSafeFollowupReply } from '@assistant/core';
+import { WebStageDetailSchema } from './web-row.js';
+import {
+  isSafeFollowupReply,
+  isReusableAnswer,
+  validPublicReply,
+} from '@assistant/core';
 import {
   BusinessProfileSchema,
+  CampaignEntrySchema,
+  CampaignErrorSchema,
+  CampaignResultSchema,
+  UsageSchema,
+  AnswerCandidateSchema,
+  AssistantPreferencesSchema,
   ExtensionEventSchema,
   IdSchema,
   LiveStateSchema,
@@ -138,15 +149,29 @@ export const BackgroundRuntimeStatusSchema = z.strictObject({
 export type BackgroundRuntimeStatus = z.infer<
   typeof BackgroundRuntimeStatusSchema
 >;
+export const WEB_CAMPAIGN_HISTORY_LIMIT = 5;
+export const WebCampaignHistorySchema = z
+  .array(
+    z.strictObject({
+      row: CampaignEntrySchema.shape.row.nullable(),
+      code: z.union([CampaignErrorSchema, CampaignResultSchema]),
+      detail: WebStageDetailSchema.nullable(),
+    }),
+  )
+  .max(WEB_CAMPAIGN_HISTORY_LIMIT);
+export type WebCampaignHistory = z.infer<typeof WebCampaignHistorySchema>;
 export const ShellStateSchema = z.strictObject({
+  usage: UsageSchema.optional(),
+  candidate: AnswerCandidateSchema.optional(),
   settings: SettingsSchema,
   adapterStatus: z
-    .enum(['NOT_IMPLEMENTED', 'WAITING', 'READY'])
+    .enum(['NOT_IMPLEMENTED', 'WAITING', 'READY', 'CAMPAIGN'])
     .default('WAITING'),
   knowledgeStatus: z.literal('SAMPLE_DATA'),
   demo: DemoRunSchema.nullable(),
   live: LiveStateSchema.nullable().default(null),
   backgroundRuntime: BackgroundRuntimeStatusSchema.optional(),
+  webCampaign: WebCampaignHistorySchema.optional(),
   handoffs: z.array(HandoffRecordSchema).max(512).default([]),
   handoffError: z.string().max(100).default(''),
   backend: ProviderStatusSchema.extend({
@@ -162,6 +187,7 @@ export const ShellStateSchema = z.strictObject({
 });
 export const ProfileEditSchema = z
   .strictObject({
+    assistant: AssistantPreferencesSchema.optional(),
     profileId: IdSchema,
     expectedRevision: z.number().int().nonnegative(),
     name: BusinessProfileSchema.shape.name,
@@ -194,6 +220,36 @@ export const ProfileEditSchema = z
       .optional(),
   })
   .superRefine((edit, context) => {
+    const prefs = edit.assistant;
+    if (
+      prefs?.menuEnabled &&
+      ![
+        prefs.welcome,
+        ...prefs.choices.flatMap((c) => [c.label, c.reply]),
+      ].every((text) => validPublicReply(text, edit.businessInformation))
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['assistant', 'choices'],
+        message:
+          'Check menu wording. Use exact numbers and links from Business information and leave follow-up promises to the callback action.',
+      });
+    }
+    prefs?.answers.forEach(({ question, answer, approvedAt }, index) => {
+      if (
+        !isReusableAnswer(question, answer) ||
+        (approvedAt === 0 &&
+          !validPublicReply(answer, edit.businessInformation))
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['assistant', 'answers', index],
+          message:
+            'Answer ' +
+            (index + 1) +
+            ' must be a public FAQ. Remove private details, links, status updates and promises. Add exact numbers to Business information first.',
+        });
+    });
     if (
       (edit.backgroundReplies || edit.keepAwake) &&
       (edit.replyMode !== 'AUTO_REPLY_WEB' || !edit.webAutoSendOptIn)
@@ -235,6 +291,11 @@ export const ProfileEditSchema = z
       });
   });
 export const ShellRequestSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    version: z.literal(1),
+    type: z.literal('RESET_MEMORY'),
+    context: AdapterContextSchema,
+  }),
   z.strictObject({
     version: z.literal(1),
     type: z.literal('UPDATE_HANDOFF'),
@@ -301,6 +362,7 @@ export const ShellRequestSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export const ErrorCodeSchema = z.enum([
+  'CAMPAIGN_ACTIVE',
   'WHATSAPP_UNAVAILABLE',
   'UNAUTHORIZED',
   'INVALID_REQUEST',

@@ -88,11 +88,16 @@ export const ModelReplySchema = z.strictObject({
   needsHuman: z.boolean(),
   evidenceIds: z.array(z.enum(['business-information'])).max(1),
 });
+export const ConversationTurnSchema = z.strictObject({
+  question: z.string().trim().min(1).max(1000),
+  answer: z.string().trim().min(1).max(1000),
+});
 export const SuggestionRequestSchema = z.strictObject({
   profileId: IdSchema,
   chatKey: ChatKeySchema,
   requestId: IdSchema,
   text: z.string().trim().min(1).max(16000),
+  history: z.array(ConversationTurnSchema).max(5).optional(),
 });
 export const SuggestionResponseSchema = z.strictObject({
   requestId: IdSchema,
@@ -122,5 +127,6 @@ export type Provider = z.infer<typeof ProviderSchema>;
 export type ProviderConfiguration = z.infer<typeof ProviderConfigurationSchema>;
 export type ProviderStatus = z.infer<typeof ProviderStatusSchema>;
 export type ModelReply = z.infer<typeof ModelReplySchema>;
+export type ConversationTurn = z.infer<typeof ConversationTurnSchema>;
 export type SuggestionRequest = z.infer<typeof SuggestionRequestSchema>;
 export type ServiceError = z.infer<typeof ServiceErrorSchema>;

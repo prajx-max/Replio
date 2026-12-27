@@ -8,7 +8,7 @@ import { createBackend } from '../apps/api/dist/index.js';
 import type { GenerationInput } from '../apps/api/src/providers/llm/provider.js';
 
 test('paired adapter: draft-only insertion, recovery, opt-in auto-reply and chat pause', async () => {
-  test.setTimeout(135000);
+  test.setTimeout(165000);
   const inputs: GenerationInput[] = [];
   let releaseFirstUnread = () => {};
   const firstUnreadReply = new Promise<void>((resolve) => {
@@ -187,7 +187,7 @@ test('paired adapter: draft-only insertion, recovery, opt-in auto-reply and chat
 
     const chat = await context.newPage();
     await chat.goto(
-      'http://127.0.0.1:4174/?themeRows&rewriteComposer&remountTail&inbox',
+      'http://127.0.0.1:4174/?themeRows&rewriteComposer&remountTail&inbox&dynamicSend',
     );
     const panel = await context.newPage();
     await panel.setViewportSize({ width: 420, height: 980 });
@@ -213,24 +213,66 @@ test('paired adapter: draft-only insertion, recovery, opt-in auto-reply and chat
     await options
       .getByText('Copy structural diagnostic report', { exact: true })
       .click();
-    const report = await options
-      .getByRole('textbox', {
-        name: 'Structural diagnostic report',
-        exact: true,
-      })
-      .inputValue();
+    const diagnosticReport = options.getByRole('textbox', {
+      name: 'Structural diagnostic report',
+      exact: true,
+    });
+    const report = await diagnosticReport.inputValue();
     const metadata = JSON.parse(report) as {
       installedVersion: string;
       savedSelectorVersion: number;
+      sendControl: string;
       structure: {
         buildVersion: string;
         incomingNodesInList: number;
         textNodesInList: number;
       };
     };
-    expect(metadata.installedVersion).toBe('0.7.3');
-    expect(metadata.savedSelectorVersion).toBe(7);
-    expect(metadata.structure.buildVersion).toBe('0.7.3');
+    expect(metadata.installedVersion).toBe('0.11.0');
+    expect(metadata.savedSelectorVersion).toBe(8);
+    expect(metadata.structure.buildVersion).toBe('0.11.0');
+    expect(metadata.sendControl).toBe('EMPTY');
+    // Opening Contact info by hand should allow a non-sending layout check.
+    await chat.evaluate(() => {
+      const panel = document.createElement('div');
+      panel.id = 'fixture-contact-info';
+      panel.innerHTML =
+        '<div><button aria-label="Close"></button><span dir="auto">Contact info</span></div>' +
+        '<div><span dir="auto"></span><div>+1 202 555 0143</div></div>';
+      const header = document.querySelector<HTMLElement>('#main header span')!;
+      panel.querySelectorAll('span')[1]!.textContent =
+        header.title || header.textContent;
+      document.body.append(panel);
+    });
+    await expect(
+      options.getByText('Number visible', { exact: true }),
+    ).toBeVisible();
+    expect(await diagnosticReport.inputValue()).not.toContain('555 0143');
+    await expect(
+      chat.locator('#main footer [contenteditable="true"]'),
+    ).toBeEmpty();
+    await chat
+      .locator('#fixture-contact-info')
+      .evaluate((node) => node.remove());
+    await expect(
+      options.getByText('Panel not detected', { exact: true }),
+    ).toBeVisible();
+    const footer = chat.locator('#main footer');
+    // Read the sent bubble literally. Playwright string matchers collapse
+    // line breaks, and the fixture editor rewrites regular spaces as NBSP.
+    const sentText = () =>
+      chat
+        .locator(
+          '[data-testid="conversation-panel-messages"] > :last-child .selectable-text',
+        )
+        .evaluate((bubble) => bubble.textContent?.replaceAll('\u00a0', ' '));
+    await expect(footer.locator('[data-icon="mic"]')).toBeVisible();
+    const sendControl = async () =>
+      (
+        JSON.parse(await diagnosticReport.inputValue()) as {
+          sendControl: string;
+        }
+      ).sendControl;
     expect(metadata.structure.incomingNodesInList).toBeGreaterThan(0);
     expect(metadata.structure.textNodesInList).toBeGreaterThan(0);
     expect(report).not.toContain(
@@ -279,6 +321,13 @@ test('paired adapter: draft-only insertion, recovery, opt-in auto-reply and chat
     await expect(
       chat.getByRole('textbox', { name: 'Message composer' }),
     ).toHaveText(/₹650\sfor\s500\sgrams/);
+    await expect(
+      footer.locator('[data-icon="wds-ic-send-filled"]'),
+    ).toBeVisible();
+    await expect.poll(sendControl).toBe('READY');
+    expect(await diagnosticReport.inputValue()).not.toContain(
+      'Chocolate Truffle Cake',
+    );
     await expect(chat.locator('#sent')).toHaveText('0');
 
     await chat
@@ -379,6 +428,9 @@ test('paired adapter: draft-only insertion, recovery, opt-in auto-reply and chat
       .getByRole('button', { name: 'Receive incoming message', exact: true })
       .click();
     await expect(chat.locator('#sent')).toHaveText('1');
+    await expect(footer.locator('[data-icon="mic"]')).toBeVisible();
+    await expect.poll(sendControl).toBe('EMPTY');
+    await expect(footer).toHaveAttribute('data-unexpected-clicks', '0');
     await expect(
       chat.getByRole('textbox', { name: 'Message composer' }),
     ).toBeEmpty();
@@ -645,11 +697,12 @@ test('paired adapter: draft-only insertion, recovery, opt-in auto-reply and chat
       .getByRole('button', { name: 'Receive incoming message', exact: true })
       .click();
     await expect(chat.locator('#sent')).toHaveText('6');
+    const multilineReply =
+      'Hello! 👋\n\nChocolate Truffle Cake costs ₹650 for 500 grams.\nEggless is available.';
+    expect(await sentText()).toBe(multilineReply);
     await expect(
       panel.getByRole('textbox', { name: /^Live suggested reply/ }),
-    ).toHaveValue(
-      'Hello! 👋\n\nChocolate Truffle Cake costs ₹650 for 500 grams.\nEggless is available.',
-    );
+    ).toHaveValue(multilineReply);
     await options.setViewportSize({ width: 360, height: 950 });
     await expect
       .poll(() =>
@@ -793,10 +846,6 @@ test('paired adapter: draft-only insertion, recovery, opt-in auto-reply and chat
       panel.getByText(/Return to the WhatsApp tab.*2 chats left/),
     ).toBeVisible();
     expect(inputs.length).toBe(beforeExisting);
-    const diagnosticReport = options.getByRole('textbox', {
-      name: 'Structural diagnostic report',
-      exact: true,
-    });
     await expect
       .poll(async () => {
         const report = JSON.parse(await diagnosticReport.inputValue()) as {
@@ -1054,6 +1103,115 @@ test('paired adapter: draft-only insertion, recovery, opt-in auto-reply and chat
       'I’ve added your request to the admin follow-up inbox for manual review.',
     );
     expect(inputs).toHaveLength(beforeCallback);
+
+    // Only this isolated fixture is allowed to exercise unattended replies.
+    await options.bringToFront();
+    await options
+      .getByRole('spinbutton', { name: /Minimum time between replies/ })
+      .fill('0');
+    for (const name of [
+      'Remember recent replies',
+      'Show a menu after greetings',
+      'Reuse approved answers',
+    ]) {
+      await options.getByRole('checkbox', { name, exact: true }).check();
+    }
+    const answer =
+      'Use the tracking number on your receipt at the courier portal.';
+    await options
+      .getByRole('button', { name: 'Add answer', exact: true })
+      .click();
+    await options
+      .getByRole('textbox', { name: 'Question 1', exact: true })
+      .fill('How can I track my card?');
+    await options
+      .getByRole('textbox', { name: 'Answer 1', exact: true })
+      .fill(answer);
+    await options.getByRole('button', { name: 'Save changes' }).click();
+    await expect(
+      options.getByText('Settings saved', { exact: true }),
+    ).toBeVisible();
+    await expect(options.getByText('Approved', { exact: true })).toBeVisible();
+    await options
+      .getByLabel('Test a question locally')
+      .fill('Where can I track my PVC card?');
+    await expect(options.getByText('FAQ match', { exact: true })).toBeVisible();
+    expect(inputs).toHaveLength(beforeCallback);
+
+    const receive = async (text: string, sent: number) => {
+      await chat.bringToFront();
+      await expect(
+        panel.getByText('Chat ready', { exact: true }),
+      ).toBeVisible();
+      await chat.getByRole('textbox', { name: 'Customer message' }).fill(text);
+      await chat
+        .getByRole('button', { name: 'Receive incoming message', exact: true })
+        .click();
+      await expect(chat.locator('#sent')).toHaveText(String(sent));
+      await expect
+        .poll(() =>
+          panel.evaluate(async () => {
+            const key = 'assistant.webDelivery.v1';
+            const records = (await chrome.storage.local.get(key))[
+              key
+            ] as Record<string, { state: string }>;
+            return Object.values(records).some(
+              (row) => row.state === 'ATTEMPTING',
+            );
+          }),
+        )
+        .toBe(false);
+    };
+    await receive('Hi', 15);
+    expect(await sentText()).toContain(
+      '\n1. Track an application\n2. Request a callback\n3. Something else',
+    );
+    await expect(
+      panel.getByText('Local · No AI request', { exact: true }),
+    ).toBeVisible();
+    await expect(
+      panel.getByRole('textbox', { name: /^Live suggested reply/ }),
+    ).toHaveValue(/1\. Track an application/);
+    const sessionRows = () =>
+      panel.evaluate(async () => {
+        const key = 'assistant.conversations.v1';
+        return JSON.stringify((await chrome.storage.session.get(key))[key]);
+      });
+    await expect.poll(sessionRows).toContain('"menu":true');
+    await stopExtensionWorker();
+    await receive('1', 16);
+    await expect(
+      panel.getByRole('textbox', { name: /^Live suggested reply/ }),
+    ).toHaveValue(/Which service/);
+    await receive('Card tracking hege madodu?', 17);
+    await expect(
+      panel.getByRole('textbox', { name: /^Live suggested reply/ }),
+    ).toHaveValue(answer);
+    expect(inputs).toHaveLength(beforeCallback);
+    await expect.poll(sessionRows).toContain(answer);
+    await stopExtensionWorker();
+    await receive('What about express shipping?', 18);
+    expect(inputs.at(-1)?.input).toContain(answer);
+    await panel
+      .getByRole('button', { name: 'Reset memory for this chat' })
+      .click();
+    await expect.poll(sessionRows).not.toContain(answer);
+    await receive('What cake flavors are available?', 19);
+    await expect(footer).toHaveAttribute('data-unexpected-clicks', '0');
+    expect(inputs.at(-1)?.input).not.toContain('"history"');
+    expect(inputs).toHaveLength(beforeCallback + 2);
+    await options.bringToFront();
+    await options.locator('#usage').scrollIntoViewIfNeeded();
+    await expect(options.locator('#usage progress')).toBeVisible();
+    await options
+      .locator('#usage')
+      .screenshot({ path: 'artifacts/whatsapp-ai/usage-v08.png' });
+    await options
+      .locator('#cache')
+      .screenshot({ path: 'artifacts/whatsapp-ai/cache-v08.png' });
+    await options
+      .locator('#menu')
+      .screenshot({ path: 'artifacts/whatsapp-ai/menu-v08.png' });
   } finally {
     releaseFirstUnread();
     await context.close();

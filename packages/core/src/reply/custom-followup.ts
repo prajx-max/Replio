@@ -32,6 +32,10 @@ const unsupportedActions = [
 const explicitDeadlines =
   /\b(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|june|july|august|september|october|november|december|(?:in|on|this|next)\s+may|(?:this|next)\s+(?:morning|afternoon|evening|week|month|year))\b|(?:ಇಂದು|ನಾಳೆ|ಗಂಟೆ|ನಿಮಿಷ|ఈరోజు|రేపు|గంట|నిమిష|இன்று|நாளை|மணிநேர|நிமிட|आज|कल|घंट|मिनट)/iu;
 
+export function claimsUnsupportedAction(text: string) {
+  return unsupportedActions.some((rule) => rule.test(text));
+}
+
 /** Conservative plain-text validation, not proof that an arbitrary claim is true. */
 export function isSafeFollowupReply(text: string): boolean {
   if (text.length > 1000 || text.trim().length === 0) return false;
@@ -61,7 +65,7 @@ export function isSafeFollowupReply(text: string): boolean {
     explicitDeadlines.test(normalized)
   )
     return false;
-  return !unsupportedActions.some((rule) => rule.test(normalized));
+  return !claimsUnsupportedAction(normalized);
 }
 
 /** Called only after a durable inbox save; never use this for uncertain saves. */

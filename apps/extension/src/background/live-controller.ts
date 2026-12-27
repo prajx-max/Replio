@@ -22,17 +22,23 @@ import type { Settings } from '../messaging/contracts.js';
 import { BackendClient, BackendFailure } from './backend-client.js';
 import { DeliveryJournal, digest } from './delivery-journal.js';
 import { HandoffInbox, HandoffFailure } from './handoff-inbox.js';
+import { ConversationStore } from './conversation-store.js';
+import { UsageStore } from './usage-store.js';
 import {
   permitsDraftNow,
   safeFallback,
   detectLanguage,
-  detectCallbackRequest,
+  localDecision,
+  menuDecision,
+  canApprove,
+  isSafeConversationText,
   detectHandoffPromise,
   handoffAcknowledgement,
   savedFollowupReply,
 } from '@assistant/core';
 
 export interface LiveTransport {
+  session?: StorageArea;
   send(tabId: number, message: unknown): Promise<unknown>;
   notify(): void;
   reconnect?(): Promise<void>;
@@ -106,6 +112,12 @@ export class LiveController {
   private queue: Promise<unknown> = Promise.resolve();
   private selectedTab: number | null = null;
   private readonly journal: DeliveryJournal;
+  private readonly conversations: ConversationStore;
+  private readonly usage: UsageStore;
+  private readonly candidates = new WeakSet<
+    NonNullable<LiveState['suggestion']>
+  >();
+  private readonly memoryResets = new WeakMap<LiveState, symbol>();
   private readonly handoffs: HandoffInbox;
   private readonly handoffErrors = new Map<string, string>();
   private readonly deliveries = new Map<
@@ -126,7 +138,55 @@ export class LiveController {
     private readonly backend = new BackendClient(),
   ) {
     this.journal = new DeliveryJournal(local);
+    this.conversations = new ConversationStore(transport.session);
+    this.usage = new UsageStore(local);
     this.handoffs = new HandoffInbox(local);
+  }
+  async assistantSnapshot(settings: Settings) {
+    const profile = settings.profiles.find(
+      (p) => p.id === settings.activeProfileId,
+    );
+    if (!profile) return {};
+    const usage = await this.usage.snapshot(profile.id);
+    const state = this.snapshot(settings).live;
+    if (
+      profile.assistant?.cacheEnabled &&
+      profile.privacy.storeRawMessages &&
+      state?.status.context?.profileId === profile.id &&
+      state.message &&
+      state.suggestion &&
+      this.candidates.has(state.suggestion) &&
+      canApprove(profile, state.message.text, state.suggestion.reply)
+    ) {
+      return {
+        usage,
+        candidate: {
+          question: state.message.text,
+          answer: state.suggestion.reply,
+        },
+      };
+    }
+    return { usage };
+  }
+  async resetMemory(context: AdapterContext) {
+    const settings = await this.repository.load();
+    const state = this.snapshot(settings).live;
+    const current = state?.status.context;
+    if (
+      !state ||
+      !current ||
+      settings.activeProfileId !== context.profileId ||
+      current.contextId !== context.contextId ||
+      current.chatKey !== context.chatKey ||
+      current.profileId !== context.profileId
+    )
+      throw new LiveFailure('STALE_DRAFT');
+    this.cancelAutomatic(state.tabId);
+    this.memoryResets.set(state, Symbol());
+    state.suggestion = null;
+    state.message = null;
+    await this.conversations.clear(current);
+    this.transport.notify();
   }
   async handoffSnapshot(settings: Settings) {
     const profile = settings.profiles.find(
@@ -602,7 +662,21 @@ export class LiveController {
       return { ok: true };
     // Record an explicit callback immediately; a later text/cooldown may
     // replace generation, but must not erase the customer's callback request.
-    if (detectCallbackRequest(request.text))
+    const menu = profile.assistant?.menuEnabled
+      ? (
+          await this.conversations
+            .read(profile, state.status.context)
+            .catch(() => undefined)
+        )?.menu
+      : false;
+    if (
+      this.tabs.get(tabId) !== state ||
+      state.message?.eventKey !== request.eventKey
+    )
+      return { ok: true };
+    if (
+      menuDecision(profile, request.text, Boolean(menu))?.action === 'CALLBACK'
+    )
       await this.saveHandoff(
         profile,
         request.context,
@@ -610,6 +684,11 @@ export class LiveController {
         'CALLBACK',
         settings.revision,
       );
+    if (
+      this.tabs.get(tabId) !== state ||
+      state.message?.eventKey !== request.eventKey
+    )
+      return { ok: true };
     if (
       !settings.connections[profile.id]?.autoSuggest &&
       profile.replyMode !== 'AUTO_REPLY_WEB'
@@ -770,7 +849,19 @@ export class LiveController {
     };
     this.transport.notify();
     try {
-      if (detectCallbackRequest(message.text)) {
+      const conversation = await this.conversations
+        .read(profile, context)
+        .catch(() => ({ menu: false, history: [] }));
+      if (state.suggestion?.id !== id || this.tabs.get(state.tabId) !== state)
+        return;
+      const local = localDecision(
+        profile,
+        message.text,
+        conversation.menu,
+        Date.now(),
+      );
+      if (local?.action === 'CALLBACK') {
+        this.usage.count(profile.id, local.source);
         await this.prepareHandoff(
           state,
           settings,
@@ -784,10 +875,12 @@ export class LiveController {
         return;
       }
       const token = settings.connections[profile.id]?.token;
-      if (!token) throw new BackendFailure('NOT_CONFIGURED');
-      await this.backend.sync(token, profile);
-      const status = await this.backend.status(token);
-      this.metadata.set(profile.id, { ...status, paired: true, error: '' });
+      if (!local) {
+        if (!token) throw new BackendFailure('NOT_CONFIGURED');
+        await this.backend.sync(token, profile);
+        const status = await this.backend.status(token);
+        this.metadata.set(profile.id, { ...status, paired: true, error: '' });
+      }
       if (profile.behavior.replyDelayMinSeconds > 5)
         throw new BackendFailure('DELAY_TOO_LONG');
       if (profile.behavior.replyDelayMinSeconds > 0)
@@ -808,11 +901,36 @@ export class LiveController {
         state.suggestion?.id !== id
       )
         throw new BackendFailure('SETTINGS_CHANGED');
+      if (local) {
+        if (!permitsDraftNow(profile))
+          throw new BackendFailure('OUTSIDE_HOURS');
+        this.usage.count(profile.id, local.source);
+        state.suggestion = {
+          id,
+          state: 'READY',
+          reply: local.reply,
+          needsHuman: false,
+          provider: 'Local',
+          model: local.source === 'cache' ? 'Approved answer' : 'Menu',
+          error: '',
+        };
+        if (automatic && profile.replyMode === 'AUTO_REPLY_WEB')
+          await this.autoSend(state, settings, local);
+        this.transport.notify();
+        return;
+      }
+      if (!token) throw new BackendFailure('NOT_CONFIGURED');
+      this.usage.count(profile.id, 'ai');
+      const history =
+        conversation.history.length && isSafeConversationText(message.text)
+          ? conversation.history
+          : [];
       const response = await this.backend.suggest(token, {
         profileId: profile.id,
         chatKey: context.chatKey,
         requestId: id,
         text: message.text,
+        ...(history.length ? { history } : {}),
       });
       const current = await this.repository.load();
       if (
@@ -859,6 +977,17 @@ export class LiveController {
         model: response.model,
         error: '',
       };
+      // A follow-up is often meaningless outside its chat. Offer only
+      // standalone, grounded answers for explicit operator review.
+      if (
+        response.grounded &&
+        !history.length &&
+        profile.privacy.storeRawMessages &&
+        profile.assistant?.cacheEnabled &&
+        message.text.length <= 300 &&
+        response.reply.length <= 1000
+      )
+        this.candidates.add(state.suggestion);
       if (automatic && profile.replyMode === 'AUTO_REPLY_WEB')
         await this.autoSend(state, settings);
     } catch (error) {
@@ -976,6 +1105,25 @@ export class LiveController {
     )
       return false;
     const currentSuggestion = this.tabs.get(pending.tabId)?.suggestion;
+    if (currentSuggestion?.provider === 'Local') {
+      const live = this.tabs.get(pending.tabId);
+      if (!live?.message) return false;
+      const conversation = await this.conversations
+        .read(currentProfile, pending.context)
+        .catch(() => undefined);
+      const decision = localDecision(
+        currentProfile,
+        live.message.text,
+        Boolean(conversation?.menu),
+        Date.now(),
+      );
+      if (
+        !decision ||
+        decision.action === 'CALLBACK' ||
+        decision.reply !== currentSuggestion.reply
+      )
+        return false;
+    }
     const handoff = currentSuggestion?.handoff;
     if (handoff?.state === 'SAVED') {
       if (!currentProfile || currentProfile.id !== pending.context.profileId)
@@ -1038,7 +1186,12 @@ export class LiveController {
             safeFallback(detectLanguage(state.message.text, profile)))),
     );
   }
-  private async autoSend(state: LiveState, settings: Settings) {
+  private async autoSend(
+    state: LiveState,
+    settings: Settings,
+    local?: ReturnType<typeof localDecision>,
+  ) {
+    const resetToken = this.memoryResets.get(state);
     const context = state.status.context;
     const message = state.message;
     const suggestion = state.suggestion;
@@ -1111,6 +1264,36 @@ export class LiveController {
       result = { state: 'UNCERTAIN', reason: 'SEND_UNCONFIRMED' };
     }
     suggestion.delivery = result;
+    if (
+      result.state === 'SENT' &&
+      (profile.assistant?.memoryEnabled || profile.assistant?.menuEnabled)
+    ) {
+      // A completed click, a failed journal finish, or a draft alone must
+      // never advance a menu. Recheck revocation while awaiting WhatsApp.
+      const current = await this.repository.load().catch(() => undefined);
+      // A fast follow-up can replace the suggestion before this acknowledgement.
+      // The next queued generation still needs the menu the customer just saw.
+      if (
+        current?.revision === settings.revision &&
+        this.memoryResets.get(state) === resetToken
+      )
+        await this.conversations
+          .remember(
+            profile,
+            context,
+            local?.action === 'MENU',
+            suggestion.needsHuman
+              ? undefined
+              : {
+                  question:
+                    local?.action === 'REPLY' && local.choiceLabel
+                      ? local.choiceLabel
+                      : message.text,
+                  answer: suggestion.reply,
+                },
+          )
+          .catch(() => undefined);
+    }
     this.transport.notify();
   }
   async setTakeover(context: AdapterContext, paused: boolean) {
@@ -1139,6 +1322,7 @@ export class LiveController {
       }
       return { ...settings, takeovers };
     });
+    if (paused) await this.conversations.clear(context);
     if (paused)
       for (const [tabId, pending] of this.pendingAutomatic)
         if (chatScope(pending.context) === chatScope(context))
@@ -1260,6 +1444,7 @@ export class LiveController {
     for (const tabId of this.pendingAutomatic.keys())
       this.cancelAutomatic(tabId);
     this.tabs.clear();
+    await this.conversations.clear().catch(() => undefined);
     // The worker can wake for Save before any open WhatsApp tab reports its
     // status. Discover the allowed tabs so they pick up the saved consent.
     if (this.transport.reconnect) {

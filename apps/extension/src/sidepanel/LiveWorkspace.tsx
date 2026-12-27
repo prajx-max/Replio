@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { UnreadSkipReason } from '@assistant/contracts';
+import type { LiveState, UnreadSkipReason } from '@assistant/contracts';
 import type {
   BackgroundRuntimeStatus,
   ShellRequest,
@@ -29,6 +29,8 @@ const deliveryReasons: Record<string, string> = {
   COOLDOWN: 'This chat is in its reply cooldown',
   CONTEXT_CHANGED: 'The chat or latest message changed',
   COMPOSER_BUSY: 'The composer already contains text or was edited',
+  DRAFT_MISMATCH:
+    'The WhatsApp draft did not match the reply. Check the text and line breaks',
   SEND_UNAVAILABLE: 'The native Send button could not be used',
   AUTHORIZATION_REVOKED:
     'Automatic sending was disabled or its approval expired',
@@ -84,6 +86,47 @@ const unreadSkipDetails: Record<UnreadSkipReason, string> = {
     'Replio could not verify the unread chat row. Open it in WhatsApp to review it.',
 };
 
+function ResetMemory({
+  context,
+  busy,
+  hasMessage,
+  act,
+}: {
+  context: NonNullable<LiveState['status']['context']>;
+  busy: boolean;
+  hasMessage: boolean;
+  act: (request: ShellRequest) => Promise<boolean>;
+}) {
+  const [cleared, setCleared] = useState(false);
+  return (
+    <div className="memory-control">
+      <button
+        type="button"
+        className="text-button"
+        disabled={busy}
+        onClick={(event) => {
+          if (!event.nativeEvent.isTrusted) return;
+          void act({ version: 1, type: 'RESET_MEMORY', context }).then(
+            setCleared,
+          );
+        }}
+      >
+        Reset memory for this chat
+      </button>
+      {hasMessage && (
+        <p className="small muted">
+          Reset also clears the current suggestion and stops any pending reply.
+        </p>
+      )}
+      {cleared && !hasMessage && (
+        <p role="status" className="small muted">
+          Cleared recent exchanges and menu choices for this chat.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function LiveDraft({
   state,
   busy,
@@ -98,6 +141,7 @@ function LiveDraft({
   const [inserted, setInserted] = useState(false);
   if (!suggestion || suggestion.state !== 'READY') return null;
   const delivery = suggestion.delivery;
+  const local = suggestion.provider === 'Local';
   const deliveryBusy =
     delivery?.state === 'SENDING' ||
     delivery?.state === 'SENT' ||
@@ -113,7 +157,11 @@ function LiveDraft({
             ? 'Standard fallback reply'
             : suggestion.needsHuman
               ? 'Human-help draft'
-              : 'AI suggested reply'
+              : local
+                ? suggestion.model === 'Menu'
+                  ? 'Menu reply'
+                  : 'Approved answer'
+                : 'AI suggested reply'
       }
     >
       <p className="small muted">
@@ -121,7 +169,9 @@ function LiveDraft({
           ? suggestion.handoff.reason === 'CALLBACK'
             ? 'Callback requested'
             : 'Question needs a person'
-          : `${suggestion.provider} · ${suggestion.model}`}
+          : local
+            ? 'Local · No AI request'
+            : `${suggestion.provider} · ${suggestion.model}`}
       </p>
       <label className="field">
         Live suggested reply
@@ -211,6 +261,20 @@ export function LiveWorkspace({
   const backgroundStatus = state.backgroundRuntime?.state ?? 'CHECK_FAILED';
   const unreadSidebar = live?.status.unreadDiagnostics;
   const unreadSkip = unreadSidebar?.lastSkipReason;
+  if (state.adapterStatus === 'CAMPAIGN') {
+    return (
+      <section className="live-workspace">
+        <div className="section-label">
+          <span>WHATSAPP WORKSPACE</span>
+          <span className="pill pill-green">Campaign active</span>
+        </div>
+        <p className="small muted" role="status">
+          Keep WhatsApp Web active. Use the original Campaigns page to check
+          progress, pause or stop. Normal replies resume when the campaign ends.
+        </p>
+      </section>
+    );
+  }
   return (
     <section className="live-workspace">
       <div className="section-label">
@@ -346,6 +410,19 @@ export function LiveWorkspace({
               </button>
             </div>
           )}
+          {live.status.ready &&
+            context &&
+            context.profileId === profile?.id &&
+            (profile.assistant?.memoryEnabled ||
+              profile.assistant?.menuEnabled) && (
+              <ResetMemory
+                key={context.contextId}
+                context={context}
+                hasMessage={Boolean(live.message)}
+                busy={busy || live.suggestion?.delivery?.state === 'SENDING'}
+                act={act}
+              />
+            )}
           <div className="message-bubble">
             {live.message?.text ?? 'Waiting for a new incoming message.'}
           </div>

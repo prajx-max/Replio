@@ -9,12 +9,16 @@ import {
 import type {
   BackgroundRuntimeStatus,
   ErrorCode,
+  ProfileEdit,
   Settings,
   ShellResponse,
 } from '../messaging/contracts.js';
+import type { BusinessProfile } from '@assistant/contracts';
+import { canApprove } from '@assistant/core';
 import { createMockFlow } from './mock-flow.js';
 import type { LiveController } from './live-controller.js';
 import { LiveFailure } from './live-controller.js';
+import { readWebDiagnostics } from './web-diagnostics.js';
 
 export const DEMO_KEY = 'assistant.mock.v1';
 const allowedPages = new Set([
@@ -52,12 +56,57 @@ class RouteError extends Error {
   }
 }
 
+// Dates and validity belong to the worker. A page cannot extend a cached
+// answer's lifetime simply by saving an unrelated profile preference.
+function updatePreferences(profile: BusinessProfile, edit: ProfileEdit) {
+  const previous = profile.assistant;
+  const prefs = edit.assistant ?? previous;
+  if (!prefs) return {};
+  const changed =
+    profile.businessInformation !== edit.businessInformation ||
+    profile.replyInstructions !== edit.replyInstructions ||
+    profile.name !== edit.name ||
+    profile.defaultLanguage !== edit.defaultLanguage ||
+    profile.workingHours.description !== edit.workingHours;
+  const now = Date.now();
+  const answers = prefs.answers.map(({ question, answer, approvedAt }) => {
+    if (approvedAt === 0 && edit.assistant) {
+      if (
+        !canApprove(
+          { ...profile, businessInformation: edit.businessInformation },
+          question,
+          answer,
+        )
+      )
+        throw new RouteError('INVALID_REQUEST');
+      return { question, answer, approvedAt: now, stale: false };
+    }
+    const old = previous?.answers.find(
+      (item) =>
+        item.question === question &&
+        item.answer === answer &&
+        item.approvedAt === approvedAt,
+    );
+    if (!old || !previous) throw new RouteError('INVALID_REQUEST');
+    return {
+      ...old,
+      stale:
+        old.stale ||
+        changed ||
+        now - old.approvedAt >=
+          Math.min(previous.expiryDays, prefs.expiryDays) * 86_400_000,
+    };
+  });
+  return { assistant: { ...prefs, answers } };
+}
+
 export function createMessageRouter(
   repository: SettingsRepository,
   session: StorageArea,
   extensionId: string,
   live?: LiveController,
   inspectBackground?: (settings: Settings) => Promise<BackgroundRuntimeStatus>,
+  campaignTabOwner?: () => string | undefined,
 ) {
   // Serialize read/modify/write requests within each worker lifetime.
   let pending: Promise<unknown> = Promise.resolve();
@@ -84,18 +133,30 @@ export function createMessageRouter(
         backgroundRuntime = { state: 'CHECK_FAILED', tabCount: null };
       }
     }
+    const assistant = await live?.assistantSnapshot(settings);
+    const webCampaign = await readWebDiagnostics(
+      session,
+      settings.activeProfileId,
+    );
+    const reserved = campaignTabOwner?.() === settings.activeProfileId;
+    const current = live?.snapshot(settings);
     return {
       ok: true,
       state: ShellStateSchema.parse({
         settings,
         demo,
-        adapterStatus: live?.snapshot(settings).live?.status.ready
-          ? 'READY'
-          : 'WAITING',
+        adapterStatus: reserved
+          ? 'CAMPAIGN'
+          : current?.live?.status.ready
+            ? 'READY'
+            : 'WAITING',
         knowledgeStatus: 'SAMPLE_DATA',
-        ...(live ? live.snapshot(settings) : {}),
+        ...current,
+        ...assistant,
+        ...(reserved ? { live: null, candidate: undefined } : {}),
         ...handoffs,
         backgroundRuntime,
+        webCampaign,
       }),
     };
   }
@@ -107,6 +168,10 @@ export function createMessageRouter(
     const request = parsed.data;
     try {
       switch (request.type) {
+        case 'RESET_MEMORY':
+          if (!live) throw new RouteError('UNAVAILABLE');
+          await live.resetMemory(request.context);
+          break;
         case 'UPDATE_HANDOFF': {
           if (!live) throw new RouteError('UNAVAILABLE');
           const settings = await repository.load();
@@ -124,6 +189,9 @@ export function createMessageRouter(
           await live.setTakeover(request.context, request.paused);
           break;
         case 'RECONNECT_WHATSAPP':
+          // A stale panel may request a reset after the campaign has started.
+          // Reconnect targets every WhatsApp tab, so guard any reservation.
+          if (campaignTabOwner?.()) throw new RouteError('CAMPAIGN_ACTIVE');
           if (!live) throw new RouteError('UNAVAILABLE');
           await live.reconnect();
           break;
@@ -184,6 +252,7 @@ export function createMessageRouter(
                   ? profile
                   : {
                       ...profile,
+                      ...updatePreferences(profile, edit),
                       name: edit.name,
                       tone: edit.tone,
                       defaultLanguage: edit.defaultLanguage,

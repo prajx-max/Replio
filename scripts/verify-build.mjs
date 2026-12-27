@@ -74,3 +74,33 @@ for (const file of ['service-worker.js', 'content.js', 'manifest.json']) {
   );
 }
 await access('apps/api/public/setup.js');
+for (const asset of ['campaigns.html', 'campaigns.js', 'campaigns.css'])
+  await access('apps/api/public/' + asset);
+
+// The Business preview adds read-only testing and the contact editor path.
+// Its permissions must stay identical to the standard production build.
+const preview = 'apps/extension/dist-business';
+const previewManifest = JSON.parse(
+  await readFile(`${preview}/manifest.json`, 'utf8'),
+);
+assert.equal(manifest.version, '0.11.0');
+assert.deepEqual(previewManifest, {
+  ...manifest,
+  name: `${manifest.name} [Business preview]`,
+  version: '0.11.2',
+});
+const previewWorker = await readFile(`${preview}/service-worker.js`, 'utf8');
+assert.ok(previewWorker.includes('WEB_VERIFY'));
+assert.ok(!previewWorker.includes('127.0.0.1:4174'));
+assert.ok(!previewWorker.includes('127.0.0.1:4175'));
+const standardWorker = await readFile(`${extension}/service-worker.js`, 'utf8');
+assert.ok(!standardWorker.includes('WEB_VERIFY'));
+const previewContent = await readFile(`${preview}/content.js`, 'utf8');
+assert.ok(!content.includes('This phone number is on WhatsApp'));
+assert.ok(previewContent.includes('This phone number is on WhatsApp'));
+assert.ok(!previewContent.includes('127.0.0.1:4174'));
+assert.equal(
+  previewContent,
+  await readFile('apps/extension/dist-business-fixture/content.js', 'utf8'),
+  'Test the exact Business preview content script in the simulator',
+);

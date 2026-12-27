@@ -10,7 +10,17 @@ const connectionFile = fileURLToPath(
   new URL('../../../.env.connections', import.meta.url),
 );
 const previouslySaved = existsSync(connectionFile);
-const app = createBackend({ port, connectionFile });
+const app = createBackend({
+  port,
+  connectionFile,
+  campaignFile: fileURLToPath(
+    new URL('../../../.env.whatsapp', import.meta.url),
+  ),
+  campaignDatabase: fileURLToPath(
+    new URL('../../../replio-campaigns.db', import.meta.url),
+  ),
+  campaignRetentionDays: Number(process.env.CAMPAIGN_RETENTION_DAYS ?? 30),
+});
 if (process.env.LLM_API_KEY && !previouslySaved) {
   try {
     app.store.configure({

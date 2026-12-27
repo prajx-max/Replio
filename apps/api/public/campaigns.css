@@ -1,0 +1,61 @@
+main {
+  max-width: 740px;
+  margin: 36px auto;
+}
+h1 {
+  font-size: clamp(28px, 5.2vw, 38px);
+}
+legend {
+  font-size: 18px;
+  font-weight: 600;
+  padding: 0;
+}
+.intro,
+.hint,
+p {
+  color: #4c634f;
+}
+.hint {
+  font-size: 12px;
+  margin: 8px 0 0;
+  line-height: 1.6;
+}
+input[readonly] {
+  background: #f7f8f3;
+}
+#message,
+#copyStatus {
+  margin: 12px 0 0;
+}
+#message:empty,
+#copyStatus:empty {
+  display: none;
+}
+.pair-controls {
+  display: flex;
+  gap: 10px;
+}
+.pair-controls input {
+  min-width: 0;
+}
+.pair-controls button {
+  flex-shrink: 0;
+}
+button:hover:enabled:not(.quiet) {
+  background: #254631;
+}
+button.quiet:hover:enabled {
+  text-decoration: underline;
+}
+.heading {
+  flex-wrap: wrap;
+}
+@media (max-width: 560px) {
+  main {
+    margin-top: 28px;
+    padding: 0 14px;
+  }
+  .pair-controls {
+    flex-direction: column;
+  }
+}

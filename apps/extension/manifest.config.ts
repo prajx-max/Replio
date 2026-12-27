@@ -2,8 +2,8 @@ export const manifest = {
   manifest_version: 3,
   name: 'Replio — AI Business Assistant',
   description:
-    'Review AI reply suggestions for newly received WhatsApp Web messages.',
-  version: '0.7.3',
+    'Manage WhatsApp replies and reviewed spreadsheet campaigns using WhatsApp Web or the Business API.',
+  version: '0.11.0',
   minimum_chrome_version: '116',
   permissions: ['storage', 'sidePanel', 'scripting'],
   optional_permissions: ['power'],

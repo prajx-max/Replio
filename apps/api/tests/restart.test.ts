@@ -167,6 +167,10 @@ describe('remembered local backend connection', () => {
     const token = saved.pairingCode;
     await before.api(token, '/api/profiles', { profile: bakeryProfile() });
     const customerMessage = 'Restart privacy sentinel: cake price please?';
+    const priorTurn = {
+      question: 'Earlier cake question',
+      answer: 'Earlier cake suggestion',
+    };
     expect(
       (
         await before.api(token, '/api/assist', {
@@ -174,6 +178,7 @@ describe('remembered local backend connection', () => {
           chatKey: 'b'.repeat(64),
           requestId: 'before-restart',
           text: customerMessage,
+          history: [priorTurn],
         })
       ).status,
     ).toBe(200);
@@ -205,6 +210,9 @@ describe('remembered local backend connection', () => {
       text: 'What is the cake price?',
     });
     expect(generated.status).toBe(200);
+    expect(JSON.parse(after.inputs[0]?.input ?? '{}')).not.toHaveProperty(
+      'history',
+    );
     expect(after.inputs[0]).toMatchObject({
       apiKey: configuration.apiKey,
       provider: configuration.provider,
@@ -218,6 +226,8 @@ describe('remembered local backend connection', () => {
     ).toString('utf8');
     expect(decoded).toContain(configuration.apiKey);
     expect(decoded).not.toContain(customerMessage);
+    expect(decoded).not.toContain(priorTurn.question);
+    expect(decoded).not.toContain(priorTurn.answer);
     expect(decoded).not.toContain(bakeryProfile().replyInstructions);
     expect(decoded).not.toContain(bakeryProfile().businessInformation);
   });

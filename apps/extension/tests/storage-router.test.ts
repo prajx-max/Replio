@@ -21,6 +21,7 @@ import {
   selectorsV4,
   selectorsV5,
   selectorsV6,
+  selectorsV7,
 } from '@assistant/contracts';
 import {
   createHarness,
@@ -37,6 +38,7 @@ describe('settings persistence', () => {
     selectorsV4,
     selectorsV5,
     selectorsV6,
+    selectorsV7,
   ])(
     'upgrades only the shipped selector pack v$version without losing settings',
     async (pack) => {
